@@ -13,14 +13,26 @@ import subprocess
 import sys
 from datetime import datetime
 
+import json
+
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+gi.require_version("Gsk", "4.0")
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gdk, Gio, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
 REFRESH_MS = 2000
+APP_ID = "com.local.SysDash"
 SINK = "@DEFAULT_AUDIO_SINK@"
+SOURCE = "@DEFAULT_AUDIO_SOURCE@"
+SCRIPT = os.path.abspath(__file__)
+CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or
+                          os.path.expanduser("~/.config"), "sysdash")
+SETTINGS_FILE = os.path.join(CONFIG_DIR, "settings.json")
+AUTOSTART_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or
+                              os.path.expanduser("~/.config"), "autostart", "sysdash.desktop")
 HISTORY = 30                      # samples kept for charts (30 × 2 s = 60 s)
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 PAGE = os.sysconf("SC_PAGE_SIZE")
@@ -147,18 +159,18 @@ def run(cmd):
         return None
 
 
-def sound_state():
-    """Returns (volume 0-150 or None, muted, device description)."""
+def sound_state(node=SINK):
+    """Returns (volume 0-150 or None, muted, device description) for a wpctl node."""
     if not shutil.which("wpctl"):
         return None, False, "wpctl not found (PipeWire required)"
-    out = run(["wpctl", "get-volume", SINK])
+    out = run(["wpctl", "get-volume", node])
     if not out:
         return None, False, "No output device"
     m = re.search(r"Volume:\s*([\d.]+)", out)
     vol = round(float(m.group(1)) * 100) if m else None
     muted = "[MUTED]" in out
     desc = "Unknown device"
-    insp = run(["wpctl", "inspect", SINK]) or ""
+    insp = run(["wpctl", "inspect", node]) or ""
     m = re.search(r'node\.description\s*=\s*"([^"]+)"', insp)
     if m:
         desc = m.group(1)
@@ -258,6 +270,133 @@ def rate(n):
     return human(n) + "/s"
 
 
+def audio_nodes():
+    """Parse `wpctl status` → (sinks, sources), each [(id, name, is_default)]."""
+    out = run(["wpctl", "status"]) or ""
+    res = {"Sinks": [], "Sources": []}
+    in_audio, section = False, None
+    for line in out.splitlines():
+        if not line.startswith(" "):
+            in_audio, section = line.strip() == "Audio", None
+            continue
+        if not in_audio:
+            continue
+        t = line.lstrip(" │├└─").rstrip()
+        if t.endswith(":"):
+            section = t[:-1]
+            continue
+        if section in res:
+            m = re.match(r"(\*)?\s*(\d+)\.\s+(.*?)\s*(\[vol:[^\]]*\])?$", t)
+            if m:
+                res[section].append((int(m.group(2)), m.group(3), bool(m.group(1))))
+    return res["Sinks"], res["Sources"]
+
+
+def battery_detail():
+    """Detailed battery info from sysfs, or None if there is no battery."""
+    base = "/sys/class/power_supply"
+    if not os.path.isdir(base):
+        return None
+    bat = next((d for d in sorted(os.listdir(base))
+                if read(f"{base}/{d}/type").strip() == "Battery"), None)
+    if not bat:
+        return None
+    p = f"{base}/{bat}"
+
+    def num(f):
+        v = read(f"{p}/{f}").strip()
+        return int(v) if v.lstrip("-").isdigit() else None
+
+    volt = num("voltage_now")
+
+    def energy(suffix):                      # µWh; derive from µAh × V if needed
+        e = num(f"energy_{suffix}")
+        if e is None:
+            c = num(f"charge_{suffix}")
+            if c is not None and volt:
+                e = c * volt / 1e6
+        return e
+
+    now, full, design = energy("now"), energy("full"), energy("full_design")
+    power = num("power_now")
+    if power is None:
+        cur = num("current_now")
+        power = cur * volt / 1e6 if cur is not None and volt else None
+    power = abs(power) if power else None
+    status = read(f"{p}/status").strip() or "Unknown"
+    eta = None
+    if power and power > 100_000:            # ignore < 0.1 W (noise)
+        if status == "Discharging" and now:
+            eta = (now / power, "until empty")
+        elif status == "Charging" and now and full:
+            eta = (max(full - now, 0) / power, "until full")
+    model = " ".join(x for x in (read(f"{p}/manufacturer").strip(),
+                                 read(f"{p}/model_name").strip()) if x)
+    tech = read(f"{p}/technology").strip()
+    return {
+        "name": bat, "capacity": num("capacity"), "status": status,
+        "now": now, "full": full, "design": design, "power": power, "eta": eta,
+        "cycles": num("cycle_count"),
+        "model": f"{model} ({tech})" if tech else model,
+    }
+
+
+def drives():
+    """Mounted block-device filesystems: [(mount, dev, fstype, used, total, usb)]."""
+    seen, out = set(), []
+    for line in read("/proc/mounts").splitlines():
+        dev, mnt, fs = line.split()[:3]
+        if not dev.startswith("/dev/") or dev.startswith("/dev/loop") \
+                or fs == "squashfs" or dev in seen:
+            continue
+        seen.add(dev)
+        mnt = mnt.replace("\\040", " ")
+        try:
+            st = os.statvfs(mnt)
+        except OSError:
+            continue
+        used = (st.f_blocks - st.f_bfree) * st.f_frsize
+        avail = st.f_bavail * st.f_frsize
+        if used + avail == 0:
+            continue
+        name = os.path.basename(os.path.realpath(dev))
+        usb = "/usb" in os.path.realpath(f"/sys/class/block/{name}")
+        out.append((mnt, name, fs, used, used + avail, usb))
+    return out
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_FILE) as f:
+            return {"background": True, **json.load(f)}
+    except (OSError, ValueError):
+        return {"background": True}
+
+
+def save_settings(settings):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(SETTINGS_FILE, "w") as f:
+        json.dump(settings, f, indent=2)
+
+
+def set_autostart(enabled):
+    if enabled:
+        os.makedirs(os.path.dirname(AUTOSTART_FILE), exist_ok=True)
+        with open(AUTOSTART_FILE, "w") as f:
+            f.write("[Desktop Entry]\nType=Application\nName=SysDash\n"
+                    f'Exec=python3 "{SCRIPT}" --background\n'
+                    "Icon=utilities-system-monitor\n"
+                    "Comment=Start SysDash in the background at login\n"
+                    "X-GNOME-Autostart-enabled=true\n")
+    elif os.path.exists(AUTOSTART_FILE):
+        os.remove(AUTOSTART_FILE)
+
+
+def hm(hours):
+    m = int(hours * 60)
+    return f"{m // 60}h {m % 60:02d}m"
+
+
 # ---------- UI ----------
 
 CSS = b"""
@@ -309,17 +448,329 @@ class Card(Gtk.Box):
         if bar is not None and level is not None:
             bar.set_value(max(0, min(100, level)))
 
+    def reset(self):
+        child = self.grid.get_first_child()
+        while child:
+            nxt = child.get_next_sibling()
+            self.grid.remove(child)
+            child = nxt
+        self.rows = {}
+
+
+TRAY_XML = """<node>
+<interface name="org.kde.StatusNotifierItem">
+  <property name="Category" type="s" access="read"/>
+  <property name="Id" type="s" access="read"/>
+  <property name="Title" type="s" access="read"/>
+  <property name="Status" type="s" access="read"/>
+  <property name="IconName" type="s" access="read"/>
+  <property name="IconThemePath" type="s" access="read"/>
+  <property name="AttentionIconName" type="s" access="read"/>
+  <property name="OverlayIconName" type="s" access="read"/>
+  <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
+  <property name="ItemIsMenu" type="b" access="read"/>
+  <property name="Menu" type="o" access="read"/>
+  <method name="Activate"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
+  <method name="SecondaryActivate"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
+  <method name="ContextMenu"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
+  <method name="Scroll"><arg name="delta" type="i" direction="in"/><arg name="orientation" type="s" direction="in"/></method>
+  <signal name="NewIcon"/>
+  <signal name="NewStatus"><arg name="status" type="s"/></signal>
+</interface>
+<interface name="com.canonical.dbusmenu">
+  <property name="Version" type="u" access="read"/>
+  <property name="Status" type="s" access="read"/>
+  <property name="TextDirection" type="s" access="read"/>
+  <property name="IconThemePath" type="as" access="read"/>
+  <method name="GetLayout">
+    <arg type="i" name="parentId" direction="in"/><arg type="i" name="recursionDepth" direction="in"/>
+    <arg type="as" name="propertyNames" direction="in"/>
+    <arg type="u" name="revision" direction="out"/><arg type="(ia{sv}av)" name="layout" direction="out"/>
+  </method>
+  <method name="GetGroupProperties">
+    <arg type="ai" name="ids" direction="in"/><arg type="as" name="propertyNames" direction="in"/>
+    <arg type="a(ia{sv})" name="properties" direction="out"/>
+  </method>
+  <method name="GetProperty">
+    <arg type="i" name="id" direction="in"/><arg type="s" name="name" direction="in"/>
+    <arg type="v" name="value" direction="out"/>
+  </method>
+  <method name="Event">
+    <arg type="i" name="id" direction="in"/><arg type="s" name="eventId" direction="in"/>
+    <arg type="v" name="data" direction="in"/><arg type="u" name="timestamp" direction="in"/>
+  </method>
+  <method name="EventGroup">
+    <arg type="a(isvu)" name="events" direction="in"/><arg type="ai" name="idErrors" direction="out"/>
+  </method>
+  <method name="AboutToShow">
+    <arg type="i" name="id" direction="in"/><arg type="b" name="needUpdate" direction="out"/>
+  </method>
+  <method name="AboutToShowGroup">
+    <arg type="ai" name="ids" direction="in"/>
+    <arg type="ai" name="updatesNeeded" direction="out"/><arg type="ai" name="idErrors" direction="out"/>
+  </method>
+  <signal name="LayoutUpdated"><arg type="u" name="revision"/><arg type="i" name="parent"/></signal>
+  <signal name="ItemsPropertiesUpdated">
+    <arg type="a(ia{sv})" name="updatedProps"/><arg type="a(ias)" name="removedProps"/>
+  </signal>
+</interface>
+</node>"""
+
+
+class Tray:
+    """Tray icon via the StatusNotifierItem D-Bus protocol (GNOME needs the
+    AppIndicator extension, enabled by default on Ubuntu)."""
+    ITEM_PATH, MENU_PATH = "/StatusNotifierItem", "/MenuBar"
+    # menu id → (props, action)
+    MENU = {1: ({"label": "Show SysDash"}, "show"),
+            2: ({"type": "separator"}, None),
+            3: ({"label": "Quit SysDash"}, "quit")}
+
+    def __init__(self, app):
+        self.app = app
+        self.conn = app.get_dbus_connection()
+        self.name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
+        self.registered = False
+        node = Gio.DBusNodeInfo.new_for_xml(TRAY_XML)
+        self.conn.register_object(self.ITEM_PATH,
+                                  node.lookup_interface("org.kde.StatusNotifierItem"),
+                                  self._item_call, self._item_prop, None)
+        self.conn.register_object(self.MENU_PATH,
+                                  node.lookup_interface("com.canonical.dbusmenu"),
+                                  self._menu_call, self._menu_prop, None)
+        Gio.bus_own_name_on_connection(self.conn, self.name, Gio.BusNameOwnerFlags.NONE,
+                                       self._on_name, None)
+
+    def _on_name(self, conn, name):
+        Gio.bus_watch_name_on_connection(conn, "org.kde.StatusNotifierWatcher",
+                                         Gio.BusNameWatcherFlags.NONE,
+                                         self._on_watcher, self._on_watcher_gone)
+
+    def _on_watcher(self, conn, name, owner):
+        conn.call("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
+                  "org.kde.StatusNotifierWatcher", "RegisterStatusNotifierItem",
+                  GLib.Variant("(s)", (self.name,)), None, Gio.DBusCallFlags.NONE,
+                  -1, None, self._on_registered)
+
+    def _on_registered(self, conn, result):
+        try:
+            conn.call_finish(result)
+            self.registered = True
+        except GLib.Error:
+            self.registered = False
+
+    def _on_watcher_gone(self, conn, name):
+        self.registered = False
+
+    # StatusNotifierItem
+    def _item_prop(self, conn, sender, path, iface, prop):
+        return {
+            "Category": GLib.Variant("s", "ApplicationStatus"),
+            "Id": GLib.Variant("s", "sysdash"),
+            "Title": GLib.Variant("s", "SysDash"),
+            "Status": GLib.Variant("s", "Active"),
+            "IconName": GLib.Variant("s", "utilities-system-monitor"),
+            "IconThemePath": GLib.Variant("s", ""),
+            "AttentionIconName": GLib.Variant("s", ""),
+            "OverlayIconName": GLib.Variant("s", ""),
+            "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", [], "SysDash", "")),
+            "ItemIsMenu": GLib.Variant("b", False),
+            "Menu": GLib.Variant("o", self.MENU_PATH),
+        }.get(prop)
+
+    def _item_call(self, conn, sender, path, iface, method, params, inv):
+        if method in ("Activate", "SecondaryActivate"):
+            GLib.idle_add(self.app.toggle_window)
+        inv.return_value(None)
+
+    # dbusmenu
+    def _menu_prop(self, conn, sender, path, iface, prop):
+        return {"Version": GLib.Variant("u", 3), "Status": GLib.Variant("s", "normal"),
+                "TextDirection": GLib.Variant("s", "ltr"),
+                "IconThemePath": GLib.Variant("as", [])}.get(prop)
+
+    @staticmethod
+    def _props(props):
+        return {k: GLib.Variant("s", v) for k, v in props.items()}
+
+    def _layout(self, mid):
+        if mid == 0:
+            kids = [GLib.Variant("(ia{sv}av)", self._layout(i)) for i in self.MENU]
+            return (0, {"children-display": GLib.Variant("s", "submenu")}, kids)
+        return (mid, self._props(self.MENU.get(mid, ({}, None))[0]), [])
+
+    def _activate(self, mid):
+        action = self.MENU.get(mid, ({}, None))[1]
+        if action:
+            GLib.idle_add(self.app.activate_action, action, None)
+
+    def _menu_call(self, conn, sender, path, iface, method, params, inv):
+        a = params.unpack()
+        if method == "GetLayout":
+            inv.return_value(GLib.Variant("(u(ia{sv}av))", (1, self._layout(a[0]))))
+        elif method == "GetGroupProperties":
+            ids = a[0] or list(self.MENU)
+            inv.return_value(GLib.Variant("(a(ia{sv}))", (
+                [(i, self._props(self.MENU[i][0])) for i in ids if i in self.MENU],)))
+        elif method == "GetProperty":
+            v = self.MENU.get(a[0], ({}, None))[0].get(a[1], "")
+            inv.return_value(GLib.Variant("(v)", (GLib.Variant("s", v),)))
+        elif method == "Event":
+            if a[1] == "clicked":
+                self._activate(a[0])
+            inv.return_value(None)
+        elif method == "EventGroup":
+            for mid, ev, _data, _ts in a[0]:
+                if ev == "clicked":
+                    self._activate(mid)
+            inv.return_value(GLib.Variant("(ai)", ([],)))
+        elif method == "AboutToShow":
+            inv.return_value(GLib.Variant("(b)", (False,)))
+        elif method == "AboutToShowGroup":
+            inv.return_value(GLib.Variant("(aiai)", ([], [])))
+        else:
+            inv.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+
+
+class AudioControl(Gtk.Box):
+    """Device picker + mute toggle + volume slider for sinks or sources."""
+
+    def __init__(self, title, node, icons):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.node, self.icons = node, icons
+        self.ids, self.names, self._busy = [], [], False
+        head = Gtk.Box(spacing=8)
+        lbl = Gtk.Label(label=title, xalign=0)
+        lbl.add_css_class("key")
+        head.append(lbl)
+        self.dd = Gtk.DropDown(model=Gtk.StringList(), hexpand=True)
+        self.dd.connect("notify::selected", self.on_select)
+        head.append(self.dd)
+        self.append(head)
+        row = Gtk.Box(spacing=8)
+        self.mute = Gtk.ToggleButton(tooltip_text="Mute")
+        self.mute.connect("toggled", self.on_mute)
+        self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 150, 1)
+        self.scale.add_mark(100, Gtk.PositionType.BOTTOM, "100%")
+        self.scale.set_hexpand(True)
+        self.scale.set_draw_value(True)
+        self.scale.connect("value-changed", self.on_volume)
+        row.append(self.mute)
+        row.append(self.scale)
+        self.append(row)
+
+    def update(self, nodes):
+        """nodes: [(id, name, is_default)]. Returns a short state string."""
+        self._busy = True
+        try:
+            ids = [n[0] for n in nodes]
+            names = [n[1] for n in nodes]
+            if ids != self.ids or names != self.names:
+                self.ids, self.names = ids, names
+                self.dd.set_model(Gtk.StringList.new(names or ["No device"]))
+            default = next((i for i, n in enumerate(nodes) if n[2]), None)
+            if default is not None and self.dd.get_selected() != default:
+                self.dd.set_selected(default)
+            vol, muted, _desc = sound_state(self.node)
+            ok = vol is not None
+            for w in (self.dd, self.mute, self.scale):
+                w.set_sensitive(ok)
+            if ok:
+                if not self.scale.has_focus() or abs(self.scale.get_value() - vol) > 1:
+                    self.scale.set_value(min(vol, 150))
+                self.mute.set_active(muted)
+            self.mute.set_icon_name(self.icons[1] if muted else self.icons[0])
+            return "Muted" if muted else (f"{vol}%" if ok else "No device")
+        finally:
+            self._busy = False
+
+    def on_select(self, dd, _pspec):
+        i = dd.get_selected()
+        if self._busy or i >= len(self.ids):
+            return
+        run(["wpctl", "set-default", str(self.ids[i])])
+
+    def on_volume(self, scale):
+        if not self._busy:
+            run(["wpctl", "set-volume", self.node, f"{scale.get_value() / 100:.2f}"])
+
+    def on_mute(self, btn):
+        if not self._busy:
+            run(["wpctl", "set-mute", self.node, "1" if btn.get_active() else "0"])
+            self.mute.set_icon_name(self.icons[1] if btn.get_active() else self.icons[0])
+
+
+class Chart(Gtk.Widget):
+    """Line chart drawn with GTK's own render nodes (no pycairo needed)."""
+    SERIES = (("cpu", (0.21, 0.52, 0.89)), ("ram", (0.18, 0.76, 0.49)),
+              ("temp", (0.90, 0.38, 0.0)))
+
+    def __init__(self, hist):
+        super().__init__(hexpand=True)
+        self.hist = hist
+        self.set_size_request(-1, 150)
+
+    def do_snapshot(self, snap):
+        w, h = self.get_width(), self.get_height()
+        if w <= 1 or h <= 1:
+            return
+        pad = 4
+        fg = self.get_color()
+        grid = Gdk.RGBA()
+        grid.red, grid.green, grid.blue, grid.alpha = fg.red, fg.green, fg.blue, 0.15
+        ypos = lambda v: pad + (h - 2 * pad) * (1 - max(0, min(100, v)) / 100)
+        for y in (0, 25, 50, 75, 100):
+            snap.append_color(grid, Graphene.Rect().init(0, ypos(y), w, 1))
+        step = w / (HISTORY - 1)
+        stroke = Gsk.Stroke.new(2)
+        for key, (r, g, b) in self.SERIES:
+            pts = list(self.hist[key])
+            offset = HISTORY - len(pts)
+            pb, started, any_seg = Gsk.PathBuilder.new(), False, False
+            for i, v in enumerate(pts):
+                if v is None:
+                    started = False
+                    continue
+                x, y = (offset + i) * step, ypos(v)
+                if started:
+                    pb.line_to(x, y)
+                    any_seg = True
+                else:
+                    pb.move_to(x, y)
+                    started = True
+            if any_seg:
+                c = Gdk.RGBA()
+                c.red, c.green, c.blue, c.alpha = r, g, b, 1.0
+                snap.append_stroke(pb.to_path(), stroke, c)
+
 
 class SysDash(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="SysDash")
         self.set_default_size(900, 640)
+        self.app = app
         self._prev_cpu = cpu_times()
-        self._updating_sound = False
         self._prev_procs = process_samples()
-        self._prev_time = time.monotonic()
+        self._proc_time = time.monotonic()
         self._iface = default_iface()
         self._prev_net = iface_bytes(self._iface) if self._iface else (0, 0)
+        self._net_time = time.monotonic()
+        self._drive_keys = None
+        self._told_background = False
+        self.connect("close-request", self.on_close)
+
+        hb = Gtk.HeaderBar()
+        menu = Gio.Menu()
+        opts = Gio.Menu()
+        opts.append("Keep running when closed", "app.background")
+        opts.append("Start at login", "app.autostart")
+        menu.append_section(None, opts)
+        q = Gio.Menu()
+        q.append("Quit SysDash", "app.quit")
+        menu.append_section(None, q)
+        hb.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
+                                   tooltip_text="Menu"))
+        self.set_titlebar(hb)
         self._wifi = None
         self._tick = 0
         self._alerts = set()
@@ -351,22 +802,23 @@ class SysDash(Gtk.ApplicationWindow):
 
         # Sound
         self.sound = Card("🔊 Sound")
-        ctrl = Gtk.Box(spacing=8)
-        self.mute_btn = Gtk.ToggleButton()
-        self.mute_btn.connect("toggled", self.on_mute)
-        self.vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 150, 1)
-        self.vol.add_mark(100, Gtk.PositionType.BOTTOM, "100%")
-        self.vol.set_hexpand(True)
-        self.vol.set_draw_value(True)
-        self.vol.connect("value-changed", self.on_volume)
-        ctrl.append(self.mute_btn)
-        ctrl.append(self.vol)
-        self.sound.append(ctrl)
+        self.spk = AudioControl("Output", SINK, ("audio-volume-high-symbolic",
+                                                 "audio-volume-muted-symbolic"))
+        self.mic = AudioControl("Input", SOURCE, ("microphone-sensitivity-high-symbolic",
+                                                "microphone-disabled-symbolic"))
+        self.sound.append(self.spk)
+        self.sound.append(Gtk.Separator())
+        self.sound.append(self.mic)
+
+        # Battery (only shown if the machine has one)
+        self.batt = Card("🔋 Battery") if battery_detail() else None
+
+        # Drives
+        self.drives = Card("💾 Drives")
 
         # Charts
         self.chart_card = Card("📈 Last 60 seconds")
-        self.chart = Gtk.DrawingArea(content_height=150, hexpand=True)
-        self.chart.set_draw_func(self.draw_chart)
+        self.chart = Chart(self.hist)
         self.chart_card.append(self.chart)
         legend = Gtk.Box(spacing=16)
         for text, cls in (("● CPU %", "legend-cpu"), ("● RAM %", "legend-ram"),
@@ -410,8 +862,9 @@ class SysDash(Gtk.ApplicationWindow):
         # Configuration
         self.config = Card("⚙️ Configuration")
 
-        for c in (self.dt_card, self.user_card, self.health, self.chart_card,
-                  self.proc_card, self.net, self.sound, self.config):
+        cards = [self.dt_card, self.user_card, self.health, self.chart_card,
+                 self.proc_card, self.net, self.batt, self.drives, self.sound, self.config]
+        for c in (c for c in cards if c):
             c.set_size_request(400, -1)
             flow.append(c)
 
@@ -484,18 +937,74 @@ class SysDash(Gtk.ApplicationWindow):
         self.hist["temp"].append(t)
         self.chart.queue_draw()
 
-        now = time.monotonic()
-        elapsed = max(now - self._prev_time, 0.1)
-        self._prev_time = now
-        self.sample_procs(elapsed)
-        self.refresh_net(elapsed)
+        # While hidden in the background only the cheap readings above run
+        # (they feed alerts and the chart); everything below is display-only.
+        if self.get_visible():
+            self.sample_procs()
+            self.refresh_net()
+            self.refresh_sound()
+            self.refresh_battery()
+            self.refresh_drives()
         self.check_alerts(t, dp)
-        self.refresh_sound()
         self._tick += 1
         return True
 
+    # ----- window / background -----
+    def on_close(self, _win):
+        if not self.app.settings.get("background", True):
+            return False                      # normal close → app quits
+        self.set_visible(False)
+        if not self._told_background:
+            self._told_background = True
+            notify("SysDash is still running",
+                   "Alerts stay active. Reopen it from the tray icon or app menu; "
+                   "quit from the ☰ menu or tray.", "normal")
+        return True
+
+    # ----- battery -----
+    def refresh_battery(self):
+        if not self.batt:
+            return
+        b = battery_detail()
+        if not b:
+            return
+        cap = b["capacity"]
+        self.batt.set("Charge", f"{cap}%" if cap is not None else "—", cap or 0)
+        self.batt.set("Status", b["status"])
+        eta = b["eta"]
+        self.batt.set("Time left", f"{hm(eta[0])} {eta[1]}" if eta else "—")
+        self.batt.set("Power draw", f"{b['power'] / 1e6:.1f} W" if b["power"] else "—")
+        if b["full"] and b["design"]:
+            h = 100 * b["full"] / b["design"]
+            verdict = "Good" if h >= 80 else "Worn — shorter runtime than new"
+            self.batt.set("Health", f"{h:.0f}% — {verdict}\n"
+                                    f"{b['full'] / 1e6:.1f} Wh now vs "
+                                    f"{b['design'] / 1e6:.1f} Wh when new", h)
+        else:
+            self.batt.set("Health", "Not reported")
+        self.batt.set("Charge cycles", b["cycles"] if b["cycles"] is not None else "Not reported")
+        if b["model"]:
+            self.batt.set("Model", b["model"])
+
+    # ----- drives -----
+    def refresh_drives(self):
+        ds = drives()
+        keys = [d[0] for d in ds]
+        if keys != self._drive_keys:
+            self._drive_keys = keys
+            self.drives.reset()
+        if not ds:
+            self.drives.set("Drives", "None found")
+        for mnt, name, fs, used, total, usb in ds:
+            pct = 100 * used / total
+            self.drives.set(mnt + ("  (USB)" if usb else ""),
+                            f"{human(used)} / {human(total)} ({pct:.0f}%)\n{name} · {fs}", pct)
+
     # ----- processes -----
-    def sample_procs(self, elapsed):
+    def sample_procs(self):
+        now = time.monotonic()
+        elapsed = max(now - self._proc_time, 0.1)
+        self._proc_time = now
         cur = process_samples()
         snap = []
         for pid, (name, ticks, rss, uid) in cur.items():
@@ -564,7 +1073,10 @@ class SysDash(Gtk.ApplicationWindow):
             Gtk.AlertDialog(message=msg).show(self)
 
     # ----- network -----
-    def refresh_net(self, elapsed):
+    def refresh_net(self):
+        now = time.monotonic()
+        elapsed = max(now - self._net_time, 0.1)
+        self._net_time = now
         iface = default_iface()
         if iface != self._iface:
             self._iface = iface
@@ -615,37 +1127,6 @@ class SysDash(Gtk.ApplicationWindow):
             edge("batt", low, status != "Discharging" or pct > BATT_ALERT[1],
                  "Battery low", f"Battery at {pct}%. Plug in the charger.")
 
-    # ----- chart -----
-    def draw_chart(self, area, cr, w, h):
-        fg = area.get_color()
-        pad = 4
-        cr.set_line_width(1)
-        cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.15)
-        for y in (0, 25, 50, 75, 100):
-            yy = pad + (h - 2 * pad) * (1 - y / 100)
-            cr.move_to(0, yy)
-            cr.line_to(w, yy)
-        cr.stroke()
-        step = w / (HISTORY - 1)
-        for key, rgb in (("cpu", (0.21, 0.52, 0.89)), ("ram", (0.18, 0.76, 0.49)),
-                         ("temp", (0.90, 0.38, 0.0))):
-            pts = list(self.hist[key])
-            offset = HISTORY - len(pts)
-            cr.set_source_rgb(*rgb)
-            cr.set_line_width(2)
-            started = False
-            for i, v in enumerate(pts):
-                if v is None:
-                    started = False
-                    continue
-                x = (offset + i) * step
-                y = pad + (h - 2 * pad) * (1 - max(0, min(100, v)) / 100)
-                if started:
-                    cr.line_to(x, y)
-                else:
-                    cr.move_to(x, y)
-                    started = True
-            cr.stroke()
 
     @staticmethod
     def status(cpu, mem, disk, temp):
@@ -658,49 +1139,76 @@ class SysDash(Gtk.ApplicationWindow):
 
     # sound
     def refresh_sound(self):
-        vol, muted, desc = sound_state()
-        self._updating_sound = True
-        self.sound.set("Output", desc)
-        if vol is None:
-            self.vol.set_sensitive(False)
-            self.mute_btn.set_sensitive(False)
-        else:
-            self.vol.set_sensitive(True)
-            self.mute_btn.set_sensitive(True)
-            if not self.vol.has_focus() or abs(self.vol.get_value() - vol) > 1:
-                self.vol.set_value(min(vol, 150))
-            self.mute_btn.set_active(muted)
-        self.mute_btn.set_icon_name("audio-volume-muted-symbolic" if muted
-                                    else "audio-volume-high-symbolic")
-        self.sound.set("State", "Muted" if muted else
-                       (f"{vol}%" if vol is not None else "—"))
-        self._updating_sound = False
-
-    def on_volume(self, scale):
-        if self._updating_sound:
-            return
-        run(["wpctl", "set-volume", SINK, f"{scale.get_value() / 100:.2f}"])
-        self.sound.set("State", f"{int(scale.get_value())}%")
-
-    def on_mute(self, btn):
-        if self._updating_sound:
-            return
-        run(["wpctl", "set-mute", SINK, "1" if btn.get_active() else "0"])
-        self.refresh_sound()
-
+        sinks, sources = audio_nodes()
+        self.sound.set("Speaker", self.spk.update(sinks))
+        self.sound.set("Microphone", self.mic.update(sources))
 
 class App(Gtk.Application):
-    def __init__(self):
-        super().__init__(application_id="com.local.SysDash")
+    def __init__(self, start_hidden=False):
+        super().__init__(application_id=APP_ID)
+        self.start_hidden = start_hidden
+        self.settings = load_settings()
+        self.win = None
+        self.tray = None
 
-    def do_activate(self):
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
         prov = Gtk.CssProvider()
         prov.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        win = self.get_active_window() or SysDash(self)
-        win.present()
+
+        def add(name, cb, state=None):
+            if state is None:
+                a = Gio.SimpleAction.new(name, None)
+                a.connect("activate", cb)
+            else:
+                a = Gio.SimpleAction.new_stateful(name, None, GLib.Variant("b", state))
+                a.connect("change-state", cb)
+            self.add_action(a)
+
+        add("show", lambda *_: self.show_window())
+        add("quit", lambda *_: self.quit())
+        add("background", self.on_background, self.settings.get("background", True))
+        add("autostart", self.on_autostart, os.path.exists(AUTOSTART_FILE))
+        self.set_accels_for_action("app.quit", ["<Control>q"])
+        try:
+            self.tray = Tray(self)
+        except Exception as e:                # tray is optional
+            print(f"SysDash: tray icon unavailable ({e})", file=sys.stderr)
+
+    def do_activate(self):
+        if not self.win:
+            self.win = SysDash(self)
+        if self.start_hidden:                 # launched at login: stay in background
+            self.start_hidden = False
+            return
+        self.show_window()
+
+    def show_window(self):
+        if not self.win:
+            self.win = SysDash(self)
+        self.win.present()
+
+    def toggle_window(self):
+        if self.win and self.win.get_visible() and self.win.is_active():
+            self.win.set_visible(False)
+        else:
+            self.show_window()
+
+    def on_background(self, action, value):
+        action.set_state(value)
+        self.settings["background"] = value.get_boolean()
+        save_settings(self.settings)
+
+    def on_autostart(self, action, value):
+        try:
+            set_autostart(value.get_boolean())
+            action.set_state(value)
+        except OSError as e:
+            notify("SysDash", f"Could not change start-at-login: {e}", "normal")
 
 
 if __name__ == "__main__":
-    sys.exit(App().run(sys.argv))
+    hidden = "--background" in sys.argv[1:]
+    sys.exit(App(start_hidden=hidden).run(sys.argv[:1]))

@@ -10,14 +10,24 @@ GTK4 desktop dashboard for Linux showing:
 | Last 60 seconds | Line chart of CPU %, RAM %, CPU temp °C | sampled every 2 s |
 | Top Processes | Top 5 by CPU or memory, with **End** button (confirm dialog, own processes only) | `/proc/[pid]/stat` |
 | Network | Interface, Wi-Fi name + signal, local IP, live ↓/↑ speed, totals | `/proc/net/*`, `ip`, `nmcli` |
-| Sound | Output device, volume slider, mute toggle | PipeWire `wpctl` |
+| Battery | Charge, status, time left, power draw, **health** (capacity now vs new), charge cycles, model | `/sys/class/power_supply` |
+| Drives | Every mounted drive (incl. USB, marked) with usage bar, device, filesystem | `/proc/mounts`, `statvfs` |
+| Sound | Output and input (mic) device pickers, volume sliders, mute toggles | PipeWire `wpctl` |
 | Configuration | OS, kernel, hostname, CPU, GPU, desktop, display | `/etc/os-release`, `/proc/cpuinfo`, `lspci`, GDK |
 
 Refreshes every 2 s.
 
-**Alerts** (desktop notifications via `notify-send`, only while SysDash is open): CPU temp > 85 °C, root disk > 90%, battery < 15% while discharging. Each fires once and re-arms after the value recovers (80 °C / 88% / 20%). Thresholds are constants at the top of `sysdash.py`.
+**Alerts** (desktop notifications via `notify-send`, while SysDash is running — including in the background): CPU temp > 85 °C, root disk > 90%, battery < 15% while discharging. Each fires once and re-arms after the value recovers (80 °C / 88% / 20%). Thresholds are constants at the top of `sysdash.py`.
 
 Process CPU % is per-core (like `top`): a process using 2 full cores shows 200%. **End** sends SIGTERM (polite close) and re-checks the PID still belongs to the same program before sending. Status turns ⚠️ when CPU/RAM/disk > 90% or CPU temp > 85 °C.
+
+## Background, tray and start at login
+- Closing the window keeps SysDash running in the background so alerts keep working (first time, a notification tells you). While hidden it only reads CPU/RAM/disk/temp/battery; process, network, sound and drive scans pause.
+- Tray icon (left-click menu: **Show SysDash** / **Quit SysDash**). Uses the StatusNotifierItem D-Bus protocol — on GNOME it needs the *Ubuntu AppIndicators* extension (enabled by default on Ubuntu). No extra Python packages.
+- ☰ menu in the title bar: **Keep running when closed** (on by default), **Start at login** (off by default; writes `~/.config/autostart/sysdash.desktop`, launching hidden with `--background`), **Quit** (Ctrl+Q).
+- Settings are saved in `~/.config/sysdash/settings.json`.
+
+**Sound note:** the device pickers switch between separate audio devices (USB, Bluetooth, HDMI). A headphone jack on the built-in sound card is usually the *same* device with a different port, which PipeWire switches automatically on plug-in, so it won't appear as its own entry.
 
 ## Requirements
 Python 3, GTK4 + PyGObject (`sudo apt install python3-gi gir1.2-gtk-4.0`), PipeWire (`wpctl`) for sound. No pip packages.
@@ -39,6 +49,7 @@ Re-run `install.sh` if you move this folder.
 |---|---|---|
 | 1.0 | 2026-12-21 | Initial: health, configuration, sound controls, date/time, user; menu entry |
 | 1.1 | 2026-12-21 | Added top processes (+ End), network card, 60 s charts, desktop alerts; volume slider 0–150% |
+| 1.2 | 2026-12-21 | Background mode + tray icon + start at login; output/input device pickers and mic controls; battery health card; all-drives card. **Fix:** 60 s chart never rendered in 1.1 (needed `python3-gi-cairo`, not installed) — now drawn with GTK render nodes, no extra package |
 
 ## License
 MIT — see [LICENSE](LICENSE).
