@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- SysDash app icon: pulse line over a rising bar chart -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3d4f6b"/>
+      <stop offset="1" stop-color="#1e2836"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#62a0ea"/>
+      <stop offset="1" stop-color="#1c71d8"/>
+    </linearGradient>
+  </defs>
+  <!-- tile with soft base shadow -->
+  <rect x="10" y="15" width="108" height="106" rx="24" fill="#000" opacity="0.28"/>
+  <rect x="10" y="10" width="108" height="106" rx="24" fill="url(#bg)"/>
+  <rect x="10.75" y="10.75" width="106.5" height="104.5" rx="23.25" fill="none"
+        stroke="#ffffff" stroke-opacity="0.14" stroke-width="1.5"/>
+  <!-- bar chart -->
+  <g fill="url(#bar)" opacity="0.6">
+    <rect x="27" y="78" width="13" height="22" rx="3"/>
+    <rect x="46" y="68" width="13" height="32" rx="3"/>
+    <rect x="65" y="58" width="13" height="42" rx="3"/>
+    <rect x="84" y="46" width="13" height="54" rx="3"/>
+  </g>
+  <!-- pulse line: glow + line -->
+  <polyline points="22,62 41,62 49,44 59,82 70,30 80,70 86,62 106,62" fill="none"
+            stroke="#57e389" stroke-opacity="0.25" stroke-width="15"
+            stroke-linecap="round" stroke-linejoin="round"/>
+  <polyline points="22,62 41,62 49,44 59,82 70,30 80,70 86,62 106,62" fill="none"
+            stroke="#57e389" stroke-width="7"
+            stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

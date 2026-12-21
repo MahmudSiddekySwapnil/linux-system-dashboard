@@ -25,6 +25,9 @@ from gi.repository import Gdk, Gio, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
 REFRESH_MS = 2000
 APP_ID = "com.local.SysDash"
+ICON = APP_ID                             # installed by install.sh
+FALLBACK_ICON = "utilities-system-monitor"
+ICONS = {"app": FALLBACK_ICON, "tray": FALLBACK_ICON}   # resolved at startup
 SINK = "@DEFAULT_AUDIO_SINK@"
 SOURCE = "@DEFAULT_AUDIO_SOURCE@"
 SCRIPT = os.path.abspath(__file__)
@@ -263,7 +266,7 @@ def wifi_info():
 def notify(title, body, urgency="critical"):
     if shutil.which("notify-send"):
         subprocess.Popen(["notify-send", "-a", "SysDash", "-u", urgency,
-                          "-i", "utilities-system-monitor", title, body])
+                          "-i", ICONS["app"], title, body])
 
 
 def rate(n):
@@ -385,7 +388,7 @@ def set_autostart(enabled):
         with open(AUTOSTART_FILE, "w") as f:
             f.write("[Desktop Entry]\nType=Application\nName=SysDash\n"
                     f'Exec=python3 "{SCRIPT}" --background\n'
-                    "Icon=utilities-system-monitor\n"
+                    f"Icon={ICON}\n"
                     "Comment=Start SysDash in the background at login\n"
                     "X-GNOME-Autostart-enabled=true\n")
     elif os.path.exists(AUTOSTART_FILE):
@@ -569,7 +572,7 @@ class Tray:
             "Id": GLib.Variant("s", "sysdash"),
             "Title": GLib.Variant("s", "SysDash"),
             "Status": GLib.Variant("s", "Active"),
-            "IconName": GLib.Variant("s", "utilities-system-monitor"),
+            "IconName": GLib.Variant("s", ICONS["tray"]),
             "IconThemePath": GLib.Variant("s", ""),
             "AttentionIconName": GLib.Variant("s", ""),
             "OverlayIconName": GLib.Variant("s", ""),
@@ -1157,6 +1160,14 @@ class App(Gtk.Application):
         prov.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        # Use the SysDash icon if installed, else the theme's system-monitor icon
+        theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+        if theme.has_icon(ICON):
+            ICONS["app"] = ICON
+        if theme.has_icon(ICON + "-symbolic"):
+            ICONS["tray"] = ICON + "-symbolic"
+        Gtk.Window.set_default_icon_name(ICONS["app"])
 
         def add(name, cb, state=None):
             if state is None:

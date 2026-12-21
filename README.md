@@ -39,9 +39,10 @@ Python 3, GTK4 + PyGObject (`sudo apt install python3-gi gir1.2-gtk-4.0`), PipeW
 
 ## Add to app menu
 ```bash
-./install.sh     # adds ~/.local/share/applications/sysdash.desktop
-./uninstall.sh   # removes it
+./install.sh     # adds the menu entry + icons (~/.local/share/applications, ~/.local/share/icons)
+./uninstall.sh   # removes menu entry, start-at-login entry and icons
 ```
+Icons live in `icons/`: `com.local.SysDash.svg` (app/dock/window) and `com.local.SysDash-symbolic.svg` (tray, recoloured by the theme). If they aren't installed, SysDash falls back to the theme's system-monitor icon. GNOME may keep showing the old icon in the dock until you log out and back in.
 Re-run `install.sh` if you move this folder.
 
 ## Version log
@@ -50,6 +51,7 @@ Re-run `install.sh` if you move this folder.
 | 1.0 | 2026-12-21 | Initial: health, configuration, sound controls, date/time, user; menu entry |
 | 1.1 | 2026-12-21 | Added top processes (+ End), network card, 60 s charts, desktop alerts; volume slider 0–150% |
 | 1.2 | 2026-12-21 | Background mode + tray icon + start at login; output/input device pickers and mic controls; battery health card; all-drives card. **Fix:** 60 s chart never rendered in 1.1 (needed `python3-gi-cairo`, not installed) — now drawn with GTK render nodes, no extra package |
+| 1.3 | 2026-12-21 | App icon (pulse line over bar chart) + symbolic tray icon; install/uninstall handle icons |
 
 ## License
 MIT — see [LICENSE](LICENSE).
