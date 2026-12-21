@@ -1,0 +1,4 @@
+#!/bin/sh
+# Launch SysDash with the Python and PyGObject bundled in the snap
+export PYTHONPATH="$SNAP/usr/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
+exec "$SNAP/usr/bin/python3" "$SNAP/sysdash.py" "$@"

@@ -24,18 +24,28 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gdk, Gio, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
 REFRESH_MS = 2000
-APP_ID = "com.local.SysDash"
-ICON = APP_ID                             # installed by install.sh
+APP_ID = "io.github.mahmudsiddekyswapnil.SysDash"
+ICON = APP_ID                             # installed by install.sh / the snap
 FALLBACK_ICON = "utilities-system-monitor"
 ICONS = {"app": FALLBACK_ICON, "tray": FALLBACK_ICON}   # resolved at startup
+ICON_DIR = ""                             # extra icon theme dir (snap), for the tray
 SINK = "@DEFAULT_AUDIO_SINK@"
 SOURCE = "@DEFAULT_AUDIO_SOURCE@"
 SCRIPT = os.path.abspath(__file__)
+SNAP = os.environ.get("SNAP")             # set when running as a snap
+SNAP_NAME = os.environ.get("SNAP_INSTANCE_NAME", "sysdash")
+# In a snap, "/" is the snap's read-only base; the host's root is mounted here
+HOSTFS = "/var/lib/snapd/hostfs"
+ROOT = HOSTFS if SNAP and os.path.isdir(HOSTFS) else "/"
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or
                           os.path.expanduser("~/.config"), "sysdash")
 SETTINGS_FILE = os.path.join(CONFIG_DIR, "settings.json")
-AUTOSTART_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or
-                              os.path.expanduser("~/.config"), "autostart", "sysdash.desktop")
+# snapd only autostarts $SNAP_USER_DATA/.config/autostart/<name from snapcraft.yaml>
+AUTOSTART_FILE = (os.path.join(os.environ["SNAP_USER_DATA"], ".config", "autostart",
+                               "sysdash.desktop") if SNAP and "SNAP_USER_DATA" in os.environ
+                  else os.path.join(os.environ.get("XDG_CONFIG_HOME") or
+                                    os.path.expanduser("~/.config"), "autostart",
+                                    "sysdash.desktop"))
 HISTORY = 30                      # samples kept for charts (30 × 2 s = 60 s)
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 PAGE = os.sysconf("SC_PAGE_SIZE")
@@ -46,6 +56,11 @@ BATT_ALERT = (15, 20)
 
 
 # ---------- data sources (read straight from /proc, /sys, wpctl) ----------
+
+def needs(plug, what="Not available"):
+    """Message for a feature blocked by snap confinement (or just unavailable)."""
+    return f"Needs permission — run: snap connect {SNAP_NAME}:{plug}" if SNAP else what
+
 
 def read(path, default=""):
     try:
@@ -129,9 +144,13 @@ def uptime_str():
 
 
 def os_name():
-    for line in read("/etc/os-release").splitlines():
-        if line.startswith("PRETTY_NAME="):
-            return line.split("=", 1)[1].strip('"')
+    paths = ["/etc/os-release"]
+    if SNAP:   # /etc/os-release inside a snap can describe the snap's base, not the host
+        paths = [f"{HOSTFS}/etc/os-release", f"{HOSTFS}/usr/lib/os-release"] + paths
+    for path in paths:
+        for line in read(path).splitlines():
+            if line.startswith("PRETTY_NAME="):
+                return line.split("=", 1)[1].strip('"')
     return platform.system()
 
 
@@ -144,14 +163,14 @@ def cpu_model():
 
 def gpu_model():
     if not shutil.which("lspci"):
-        return "Unknown"
+        return needs("hardware-observe", "Unknown")
     try:
         out = subprocess.run(["lspci"], capture_output=True, text=True, timeout=2).stdout
     except (OSError, subprocess.SubprocessError):
         return "Unknown"
     gpus = [l.split(": ", 1)[1] for l in out.splitlines()
             if re.search(r"VGA|3D controller|Display controller", l)]
-    return "\n".join(gpus) or "Unknown"
+    return "\n".join(gpus) or needs("hardware-observe", "Unknown")
 
 
 def run(cmd):
@@ -206,6 +225,12 @@ def battery_raw():
     return None
 
 
+def proc_visibility():
+    """Total process count; compare with readable ones to detect missing system-observe."""
+    total = sum(1 for d in os.listdir("/proc") if d.isdigit())
+    return total
+
+
 def process_samples():
     """{pid: (name, cpu_ticks, rss_bytes, uid)} for all readable processes."""
     out = {}
@@ -244,27 +269,53 @@ def iface_bytes(iface):
     return 0, 0
 
 
-def iface_ip(iface):
-    out = run(["ip", "-4", "-o", "addr", "show", "dev", iface]) or ""
-    m = re.search(r"inet (\S+)", out)
-    return m.group(1).split("/")[0] if m else "—"
+def iface_ip(_iface=None):
+    """Local IPv4 of the default route. UDP connect() sends no packets."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.connect(("192.0.2.1", 9))      # TEST-NET-1, never routed
+            return sk.getsockname()[0]
+    except OSError:
+        return "—"
 
 
-def wifi_info():
-    """(ssid, signal %) of the active Wi-Fi connection, or None."""
-    if not shutil.which("nmcli"):
-        return None
-    out = run(["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi", "list", "--rescan", "no"]) or ""
-    for line in out.splitlines():
-        # SSID may contain ':' (escaped as '\:'); signal is the last field
-        if line.startswith("yes:"):
-            rest, _, sig = line[4:].rpartition(":")
-            return rest.replace("\\:", ":"), sig
-    return None
+def _nm_get(bus, path, iface, prop):
+    r = bus.call_sync("org.freedesktop.NetworkManager", path,
+                      "org.freedesktop.DBus.Properties", "Get",
+                      GLib.Variant("(ss)", (iface, prop)), None,
+                      Gio.DBusCallFlags.NONE, 1000, None)
+    return r.unpack()[0]
 
+
+def wifi_info(iface):
+    """(ssid, signal %) for a Wi-Fi interface via NetworkManager D-Bus.
+    Returns None if not connected, or the string "denied" if access is blocked."""
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        dev = bus.call_sync("org.freedesktop.NetworkManager",
+                            "/org/freedesktop/NetworkManager",
+                            "org.freedesktop.NetworkManager", "GetDeviceByIpIface",
+                            GLib.Variant("(s)", (iface,)), None,
+                            Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+        ap = _nm_get(bus, dev, "org.freedesktop.NetworkManager.Device.Wireless",
+                     "ActiveAccessPoint")
+        if ap == "/":
+            return None
+        ssid = bytes(_nm_get(bus, ap, "org.freedesktop.NetworkManager.AccessPoint", "Ssid"))
+        sig = _nm_get(bus, ap, "org.freedesktop.NetworkManager.AccessPoint", "Strength")
+        return ssid.decode("utf-8", "replace"), str(sig)
+    except GLib.Error as e:
+        return "denied" if "AccessDenied" in (e.message or "") else None
 
 def notify(title, body, urgency="critical"):
-    if shutil.which("notify-send"):
+    app = Gio.Application.get_default()
+    if (SNAP or not shutil.which("notify-send")) and app:
+        n = Gio.Notification.new(title)
+        n.set_body(body)
+        n.set_priority(Gio.NotificationPriority.URGENT if urgency == "critical"
+                       else Gio.NotificationPriority.NORMAL)
+        app.send_notification(None, n)
+    elif shutil.which("notify-send"):
         subprocess.Popen(["notify-send", "-a", "SysDash", "-u", urgency,
                           "-i", ICONS["app"], title, body])
 
@@ -354,8 +405,14 @@ def drives():
             continue
         seen.add(dev)
         mnt = mnt.replace("\\040", " ")
+        stat_path = mnt
+        if SNAP:   # show host paths: /var/lib/snapd/hostfs/x → /x
+            if mnt == HOSTFS or mnt.startswith(HOSTFS + "/"):
+                mnt = mnt[len(HOSTFS):] or "/"
+            elif not mnt.startswith(("/media", "/mnt", "/run/media", "/home")):
+                continue   # snap-internal mounts
         try:
-            st = os.statvfs(mnt)
+            st = os.statvfs(stat_path)
         except OSError:
             continue
         used = (st.f_blocks - st.f_bfree) * st.f_frsize
@@ -387,7 +444,8 @@ def set_autostart(enabled):
         os.makedirs(os.path.dirname(AUTOSTART_FILE), exist_ok=True)
         with open(AUTOSTART_FILE, "w") as f:
             f.write("[Desktop Entry]\nType=Application\nName=SysDash\n"
-                    f'Exec=python3 "{SCRIPT}" --background\n'
+                    + (f"Exec={SNAP_NAME} --background\n" if SNAP else
+                       f'Exec=python3 "{SCRIPT}" --background\n') +
                     f"Icon={ICON}\n"
                     "Comment=Start SysDash in the background at login\n"
                     "X-GNOME-Autostart-enabled=true\n")
@@ -450,6 +508,15 @@ class Card(Gtk.Box):
         v.set_text(str(value))
         if bar is not None and level is not None:
             bar.set_value(max(0, min(100, level)))
+
+    def note(self, text):
+        """Show/hide a dim note line at the bottom of the card."""
+        if not hasattr(self, "_note"):
+            self._note = Gtk.Label(xalign=0, wrap=True, selectable=True)
+            self._note.add_css_class("key")
+            self.append(self._note)
+        self._note.set_text(text or "")
+        self._note.set_visible(bool(text))
 
     def reset(self):
         child = self.grid.get_first_child()
@@ -573,7 +640,7 @@ class Tray:
             "Title": GLib.Variant("s", "SysDash"),
             "Status": GLib.Variant("s", "Active"),
             "IconName": GLib.Variant("s", ICONS["tray"]),
-            "IconThemePath": GLib.Variant("s", ""),
+            "IconThemePath": GLib.Variant("s", ICON_DIR),
             "AttentionIconName": GLib.Variant("s", ""),
             "OverlayIconName": GLib.Variant("s", ""),
             "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", [], "SysDash", "")),
@@ -815,6 +882,10 @@ class SysDash(Gtk.ApplicationWindow):
 
         # Battery (only shown if the machine has one)
         self.batt = Card("🔋 Battery") if battery_detail() else None
+        if self.batt is None and SNAP:
+            self.batt = Card("🔋 Battery")
+            self.batt.note("No battery found, or access is blocked. " +
+                           needs("hardware-observe"))
 
         # Drives
         self.drives = Card("💾 Drives")
@@ -921,12 +992,13 @@ class SysDash(Gtk.ApplicationWindow):
         self.health.set("RAM", f"{human(mu)} / {human(mt)} ({mp:.0f}%)", mp)
         self.health.set("Swap", f"{human(su)} / {human(st)}" if st else "None")
 
-        du = shutil.disk_usage("/")
+        du = shutil.disk_usage(ROOT)
         dp = 100 * du.used / du.total
         self.health.set("Disk (/)", f"{human(du.used)} / {human(du.total)} ({dp:.0f}%)", dp)
 
         t = cpu_temp()
-        self.health.set("CPU temp", f"{t:.0f} °C" if t is not None else "Not available")
+        self.health.set("CPU temp", f"{t:.0f} °C" if t is not None
+                        else needs("hardware-observe"))
         l1, l5, l15 = os.getloadavg()
         self.health.set("Load avg", f"{l1:.2f}  {l5:.2f}  {l15:.2f}")
         self.health.set("Uptime", uptime_str())
@@ -971,6 +1043,7 @@ class SysDash(Gtk.ApplicationWindow):
         b = battery_detail()
         if not b:
             return
+        self.batt.note(None)
         cap = b["capacity"]
         self.batt.set("Charge", f"{cap}%" if cap is not None else "—", cap or 0)
         self.batt.set("Status", b["status"])
@@ -997,7 +1070,7 @@ class SysDash(Gtk.ApplicationWindow):
             self._drive_keys = keys
             self.drives.reset()
         if not ds:
-            self.drives.set("Drives", "None found")
+            self.drives.set("Drives", needs("mount-observe", "None found"))
         for mnt, name, fs, used, total, usb in ds:
             pct = 100 * used / total
             self.drives.set(mnt + ("  (USB)" if usb else ""),
@@ -1005,6 +1078,7 @@ class SysDash(Gtk.ApplicationWindow):
 
     # ----- processes -----
     def sample_procs(self):
+        total = proc_visibility()
         now = time.monotonic()
         elapsed = max(now - self._proc_time, 0.1)
         self._proc_time = now
@@ -1016,6 +1090,9 @@ class SysDash(Gtk.ApplicationWindow):
             snap.append((pid, name, 100 * d / CLK_TCK / elapsed, rss, uid))
         self._prev_procs = cur
         self._proc_snapshot = snap
+        limited = SNAP and total and len(cur) < 0.5 * total
+        self.proc_card.note(f"Showing {len(cur)} of {total} processes. " +
+                            needs("system-observe") if limited else None)
         self.refresh_procs()
 
     def refresh_procs(self):
@@ -1071,7 +1148,8 @@ class SysDash(Gtk.ApplicationWindow):
             except ProcessLookupError:
                 msg = f"“{name}” already exited."
             except PermissionError:
-                msg = f"No permission to end “{name}”."
+                msg = f"No permission to end “{name}”." + (
+                    " " + needs("process-control") if SNAP else "")
         if msg:
             Gtk.AlertDialog(message=msg).show(self)
 
@@ -1093,12 +1171,14 @@ class SysDash(Gtk.ApplicationWindow):
         prx, ptx = self._prev_net
         self._prev_net = (rx, tx)
         wireless = os.path.isdir(f"/sys/class/net/{iface}/wireless")
-        if wireless and self._tick % 5 == 0:     # nmcli is slower: every 10 s
-            self._wifi = wifi_info()
+        if wireless and self._tick % 5 == 0:     # Wi-Fi lookup every 10 s
+            self._wifi = wifi_info(iface)
         self.net.set("Status", "Online")
         self.net.set("Interface", f"{iface} ({'Wi-Fi' if wireless else 'Ethernet'})")
         if wireless:
-            if self._wifi:
+            if self._wifi == "denied":
+                self.net.set("Wi-Fi", needs("network-manager-observe"))
+            elif self._wifi:
                 ssid, sig = self._wifi
                 self.net.set("Wi-Fi", ssid)
                 self.net.set("Signal", f"{sig}%", int(sig) if sig.isdigit() else 0)
@@ -1145,6 +1225,7 @@ class SysDash(Gtk.ApplicationWindow):
         sinks, sources = audio_nodes()
         self.sound.set("Speaker", self.spk.update(sinks))
         self.sound.set("Microphone", self.mic.update(sources))
+        self.sound.note(needs("pipewire") if SNAP and not sinks and not sources else None)
 
 class App(Gtk.Application):
     def __init__(self, start_hidden=False):
@@ -1162,7 +1243,11 @@ class App(Gtk.Application):
             Gdk.Display.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
         # Use the SysDash icon if installed, else the theme's system-monitor icon
+        global ICON_DIR
         theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+        if SNAP and os.path.isdir(os.path.join(SNAP, "usr/share/icons")):
+            ICON_DIR = os.path.join(SNAP, "usr/share/icons")   # tray reads it from host
+            theme.add_search_path(ICON_DIR)
         if theme.has_icon(ICON):
             ICONS["app"] = ICON
         if theme.has_icon(ICON + "-symbolic"):

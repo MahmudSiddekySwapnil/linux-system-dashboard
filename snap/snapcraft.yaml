@@ -1,0 +1,49 @@
+name: sysdash
+base: core24
+version: '1.4'
+adopt-info: sysdash          # summary, description, title from the AppStream file
+grade: stable
+confinement: strict
+license: MIT
+icon: icons/io.github.mahmudsiddekyswapnil.SysDash.svg
+website: https://github.com/MahmudSiddekySwapnil/sysdash
+source-code: https://github.com/MahmudSiddekySwapnil/sysdash
+issues: https://github.com/MahmudSiddekySwapnil/sysdash/issues
+
+apps:
+  sysdash:
+    command: bin/sysdash
+    extensions: [gnome]       # GTK4 runtime (gnome-46-2404) + desktop plugs
+    common-id: io.github.mahmudsiddekyswapnil.SysDash
+    desktop: usr/share/applications/io.github.mahmudsiddekyswapnil.SysDash.desktop
+    autostart: sysdash.desktop   # the app writes $SNAP_USER_DATA/.config/autostart/sysdash.desktop
+    plugs:
+      - network                  # auto-connected: local IP
+      - unity7                   # auto-connected: tray icon + notifications
+      - network-manager-observe  # Wi-Fi name and signal
+      - system-observe           # full process list (manual connect)
+      - process-control          # End button (manual connect)
+      - hardware-observe         # temperature, battery, GPU (manual connect)
+      - mount-observe            # drives list (manual connect)
+      - network-observe          # network status (manual connect)
+      - pipewire                 # sound controls via wpctl (manual connect)
+
+parts:
+  sysdash:
+    plugin: nil
+    source: .
+    stage-packages:
+      - python3
+      - python3-gi
+      - pciutils       # lspci (GPU name)
+      - pci.ids
+      - wireplumber    # wpctl (sound)
+    parse-info: [usr/share/metainfo/io.github.mahmudsiddekyswapnil.SysDash.metainfo.xml]
+    override-build: |
+      I=$CRAFT_PART_INSTALL
+      install -Dm644 sysdash.py                   $I/sysdash.py
+      install -Dm755 snap/local/sysdash-wrapper   $I/bin/sysdash
+      install -Dm644 snap/local/io.github.mahmudsiddekyswapnil.SysDash.desktop       $I/usr/share/applications/io.github.mahmudsiddekyswapnil.SysDash.desktop
+      install -Dm644 data/io.github.mahmudsiddekyswapnil.SysDash.metainfo.xml        $I/usr/share/metainfo/io.github.mahmudsiddekyswapnil.SysDash.metainfo.xml
+      install -Dm644 icons/io.github.mahmudsiddekyswapnil.SysDash.svg                $I/usr/share/icons/hicolor/scalable/apps/io.github.mahmudsiddekyswapnil.SysDash.svg
+      install -Dm644 icons/io.github.mahmudsiddekyswapnil.SysDash-symbolic.svg       $I/usr/share/icons/hicolor/scalable/apps/io.github.mahmudsiddekyswapnil.SysDash-symbolic.svg

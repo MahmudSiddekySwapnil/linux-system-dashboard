@@ -1,0 +1,37 @@
+# SysDash: progress and resume notes
+
+_Last updated: 2026-12-21. Hand this file to Claude at the start of a new session._
+
+## What SysDash is
+A GTK4 Python desktop app (`sysdash.py`, one file, no pip packages) showing system health, charts, top processes, network, battery, drives, sound controls, configuration, date/time and user. It has a tray icon, keeps running when closed, can start at login, and sends alerts. The current version is **1.4**. See `README.md` for features and the version log.
+
+## Current state
+- **Local app:** installed in the app menu as `io.github.mahmudsiddekyswapnil.SysDash`, working and tested (full test passed).
+- **Snap packaging:** written (`snap/snapcraft.yaml`, `snap/local/`, `data/*.metainfo.xml`). The YAML parses and the AppStream file validates. **Not built or tested yet.**
+- **Git:** repo on `main` with one commit (v1.0, `eabd4d1`). **Changes from v1.1 to v1.4 are not committed.**
+- **GitHub:** not pushed. `gh` is not installed on this machine (an earlier install attempt didn't take).
+- **Commit email:** the user chose to use their **private GitHub noreply email** instead of Gmail. Amend the author before pushing (needs the user ID from `gh api user`).
+
+## Where we stopped: publishing to the Snap Store, guided step by step
+Full guide: `PUBLISHING.md`. Steps:
+1. ⏳ **Install tools (in progress):** `snapcraft` (classic), `lxd`, `lxd init --auto`, add the user to the `lxd` group, log out and back in. Check with `snapcraft --version && lxc list`. **The user had not yet reported the result.**
+2. ☐ Snapcraft account, then `snapcraft login` and `snapcraft register sysdash`
+3. ☐ `snapcraft pack`, install with `--dangerous`, connect the permissions, go through the test checklist in PUBLISHING.md, fix issues
+4. ☐ Install `gh`, log in, amend the commit email, create the public `sysdash` repo and push
+5. ☐ `snapcraft upload --release=edge`, test, then `release … stable`
+6. ☐ Store listing: screenshots and a category
+
+## Known risks to check during the first snap build
+- Sound: whether `wpctl` inside the snap can change volume or the default device with the `pipewire` permission
+- Bundled `python3` and `python3-gi` from the stage packages working with the GNOME 46 runtime (GTK 4.14)
+- `network-manager-observe` auto-connect is unclear (the snapd source contradicts itself)
+
+## Open items for the user
+- Company IP check before publishing (the account uses a company email)
+- Screenshots for the store listing
+
+## How to resume
+Open Claude Code in `~/Desktop/ai-project` and say:
+> Read PROGRESS.md and continue the snap publishing from step 1.
+
+Then paste the output of `snapcraft --version && lxc list`.

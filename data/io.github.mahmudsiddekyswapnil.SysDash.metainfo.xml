@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.mahmudsiddekyswapnil.SysDash</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>SysDash</name>
+  <summary>See your system's health, sound, network and battery at a glance</summary>
+  <description>
+    <p>SysDash is a lightweight dashboard for your Linux desktop. It shows live system health and lets you control sound, all in one window.</p>
+    <ul>
+      <li>CPU, memory, disk, temperature, load and uptime, with a 60-second chart</li>
+      <li>Top processes by CPU or memory, with a safe "End" button</li>
+      <li>Network: Wi-Fi name and signal, local IP, live download and upload speed</li>
+      <li>Battery health, charge cycles, power draw and time left</li>
+      <li>All mounted drives, including USB</li>
+      <li>Speaker and microphone device pickers, volume and mute</li>
+      <li>Alerts for a hot CPU, a full disk or a low battery, even when the window is closed</li>
+      <li>Tray icon and optional start at login</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.mahmudsiddekyswapnil.SysDash.desktop</launchable>
+  <developer id="io.github.mahmudsiddekyswapnil">
+    <name>MahmudSiddekySwapnil</name>
+  </developer>
+  <url type="homepage">https://github.com/MahmudSiddekySwapnil/sysdash</url>
+  <url type="bugtracker">https://github.com/MahmudSiddekySwapnil/sysdash/issues</url>
+  <categories>
+    <category>System</category>
+    <category>Monitor</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.4" date="2026-12-21">
+      <description><p>First store release: snap packaging, new app ID, Wi-Fi via NetworkManager.</p></description>
+    </release>
+  </releases>
+</component>
