@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SysDash
+Comment=System health, configuration, sound, date and user
+Exec=python3 %INSTALL_DIR%/sysdash.py
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;GTK;
+StartupWMClass=com.local.SysDash
