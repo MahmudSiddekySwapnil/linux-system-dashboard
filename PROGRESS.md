@@ -1,14 +1,14 @@
 # SysDash: progress and resume notes
 
-_Last updated: 2026-12-21. Hand this file to Claude at the start of a new session._
+_Last updated: 2026-12-22. Hand this file to Claude at the start of a new session._
 
 ## What SysDash is
-A GTK4 Python desktop app (`sysdash.py`, one file, no pip packages) showing system health, charts, top processes, network, battery, drives, sound controls, configuration, date/time and user. It has a tray icon, keeps running when closed, can start at login, and sends alerts. The current version is **1.4**. See `README.md` for features and the version log.
+A GTK4 + libadwaita Python desktop app (`sysdash.py`, one file, no pip packages) showing system health, charts, per-core CPU, top processes, network, battery, drives, sound controls, configuration, date/time and user. It has a tray icon, Preferences, report export, keeps running when closed, can start at login, and sends alerts. The current version is **1.5**. See `README.md` for features and the version log.
 
 ## Current state
 - **Local app:** installed in the app menu as `io.github.mahmudsiddekyswapnil.SysDash`, working and tested (full test passed).
 - **Snap packaging:** written (`snap/snapcraft.yaml`, `snap/local/`, `data/*.metainfo.xml`). The YAML parses and the AppStream file validates. **Not built or tested yet.**
-- **Git:** repo on `main` with one commit (v1.0, `eabd4d1`). **Changes from v1.1 to v1.4 are not committed.**
+- **Git:** the user committed up to v1.4 themselves (latest `e3070e7 update ui`). **v1.5 changes (Preferences, CPU Cores, Export Report) are not committed.** Their commits use their Gmail address, so all commits need the author rewritten to the noreply email before pushing.
 - **GitHub:** not pushed. `gh` is not installed on this machine (an earlier install attempt didn't take).
 - **Commit email:** the user chose to use their **private GitHub noreply email** instead of Gmail. Amend the author before pushing (needs the user ID from `gh api user`).
 

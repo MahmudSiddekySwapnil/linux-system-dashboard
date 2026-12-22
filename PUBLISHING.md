@@ -29,8 +29,8 @@ snapcraft register sysdash     # reserves the name; if taken, change `name:` in 
 ## 2. Build and test locally
 ```bash
 cd ~/Desktop/ai-project
-snapcraft pack                 # builds sysdash_1.4_amd64.snap in an LXD container (first build is slow)
-sudo snap install --dangerous ./sysdash_1.4_*.snap
+snapcraft pack                 # builds sysdash_1.5_amd64.snap in an LXD container (first build is slow)
+sudo snap install --dangerous ./sysdash_1.5_*.snap
 sudo snap connect sysdash:system-observe
 sudo snap connect sysdash:hardware-observe
 sudo snap connect sysdash:mount-observe
@@ -51,7 +51,10 @@ Stop the non-snap version first (☰ → Quit), since both use the same app ID.
 - [ ] Battery card values
 - [ ] Drives: `/` and `/boot/efi`
 - [ ] Sound: volume and mute for speaker + mic, device picker
-- [ ] Alerts: a notification appears (e.g. temporarily lower `TEMP_ALERT` in `sysdash.py`, rebuild)
+- [ ] CPU Cores card: a bar and clock per core; Health shows disk read/write speed
+- [ ] Alerts: a notification appears (in Preferences, set the temperature limit below the current temperature)
+- [ ] Preferences: refresh rate, hiding a card, alert limits all apply immediately and survive a restart
+- [ ] Export Report (Ctrl+E): the save dialog opens and the .md file is written
 - [ ] Close the window: it keeps running; Show/Quit work from the tray
 - [ ] Start at login: switch it on, log out and in, and SysDash starts hidden
 
@@ -59,7 +62,7 @@ Paste any errors from `snap run sysdash` back into the chat to fix them.
 
 ## 3. Publish
 ```bash
-snapcraft upload --release=edge sysdash_1.4_*.snap    # testers: sudo snap install sysdash --edge
+snapcraft upload --release=edge sysdash_1.5_*.snap    # testers: sudo snap install sysdash --edge
 # when happy:
 snapcraft release sysdash <revision> stable
 ```

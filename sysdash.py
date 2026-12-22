@@ -21,9 +21,9 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
-from gi.repository import Gdk, Gio, GLib, Graphene, Gsk, Gtk  # noqa: E402
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
-REFRESH_MS = 2000
 APP_ID = "io.github.mahmudsiddekyswapnil.SysDash"
 ICON = APP_ID                             # installed by install.sh / the snap
 FALLBACK_ICON = "utilities-system-monitor"
@@ -49,10 +49,21 @@ AUTOSTART_FILE = (os.path.join(os.environ["SNAP_USER_DATA"], ".config", "autosta
 HISTORY = 30                      # samples kept for charts (30 × 2 s = 60 s)
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 PAGE = os.sysconf("SC_PAGE_SIZE")
-# Alert thresholds: (trigger, clear) — clear level avoids repeat notifications
-TEMP_ALERT = (85, 80)
-DISK_ALERT = (90, 88)
-BATT_ALERT = (15, 20)
+# Card keys → titles (order = display order); all can be hidden in Preferences
+CARDS = {"datetime": "Date & Time", "user": "User", "health": "System Health",
+         "chart": "Chart", "cores": "CPU Cores", "processes": "Top Processes",
+         "network": "Network", "battery": "Battery", "drives": "Drives",
+         "sound": "Sound", "config": "Configuration"}
+DEFAULTS = {
+    "background": True,
+    "refresh_s": 2,
+    # Alerts fire once on crossing the limit, then re-arm after recovering
+    # by a margin (temp −5 °C, disk −2 %, battery +5 %) to avoid repeats
+    "alert_temp_on": True, "alert_temp": 85,
+    "alert_disk_on": True, "alert_disk": 90,
+    "alert_batt_on": True, "alert_batt": 15,
+    **{f"card_{k}": True for k in CARDS},
+}
 
 
 # ---------- data sources (read straight from /proc, /sys, wpctl) ----------
@@ -75,6 +86,36 @@ def cpu_times():
     vals = list(map(int, parts))
     idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
     return idle, sum(vals)
+
+
+def core_times():
+    """[(idle, total)] per CPU core from /proc/stat."""
+    out = []
+    for line in read("/proc/stat").splitlines():
+        if line.startswith("cpu") and line[3:4].isdigit():
+            v = list(map(int, line.split()[1:]))
+            out.append((v[3] + (v[4] if len(v) > 4 else 0), sum(v)))
+    return out
+
+
+def core_mhz():
+    """Current clock of each core in MHz (from /proc/cpuinfo), may be empty."""
+    return [float(l.split(":", 1)[1]) for l in read("/proc/cpuinfo").splitlines()
+            if l.startswith("cpu MHz")]
+
+
+WHOLE_DISK = re.compile(r"^(nvme\d+n\d+|sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|mmcblk\d+)$")
+
+
+def disk_io():
+    """(bytes read, bytes written) summed over whole physical disks."""
+    rd = wr = 0
+    for line in read("/proc/diskstats").splitlines():
+        f = line.split()
+        if len(f) > 9 and WHOLE_DISK.match(f[2]):
+            rd += int(f[5]) * 512          # sectors are always 512 bytes here
+            wr += int(f[9]) * 512
+    return rd, wr
 
 
 def mem_info():
@@ -428,9 +469,10 @@ def drives():
 def load_settings():
     try:
         with open(SETTINGS_FILE) as f:
-            return {"background": True, **json.load(f)}
+            saved = json.load(f)
     except (OSError, ValueError):
-        return {"background": True}
+        saved = {}
+    return {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
 
 
 def save_settings(settings):
@@ -477,9 +519,9 @@ class Card(Gtk.Box):
     def __init__(self, title):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.add_css_class("card")
-        lbl = Gtk.Label(label=title, xalign=0)
-        lbl.add_css_class("card-title")
-        self.append(lbl)
+        self.title_label = Gtk.Label(label=title, xalign=0)
+        self.title_label.add_css_class("card-title")
+        self.append(self.title_label)
         self.grid = Gtk.Grid(column_spacing=16, row_spacing=6)
         self.append(self.grid)
         self.rows = {}
@@ -508,6 +550,14 @@ class Card(Gtk.Box):
         v.set_text(str(value))
         if bar is not None and level is not None:
             bar.set_value(max(0, min(100, level)))
+
+    def items(self):
+        """[(label, text)] of the card's rows, for the report."""
+        return [(k, v.get_text()) for k, (v, _bar) in self.rows.items()]
+
+    def note_text(self):
+        return self._note.get_text() if getattr(self, "_note", None) and \
+            self._note.get_visible() else ""
 
     def note(self, text):
         """Show/hide a dim note line at the bottom of the card."""
@@ -829,11 +879,16 @@ class SysDash(Gtk.ApplicationWindow):
         self._told_background = False
         self.connect("close-request", self.on_close)
 
+        self._prev_cores = core_times()
+        self._prev_io = disk_io()
+        self._io_time = time.monotonic()
+        self._refresh_id = None
+
         hb = Gtk.HeaderBar()
         menu = Gio.Menu()
         opts = Gio.Menu()
-        opts.append("Keep running when closed", "app.background")
-        opts.append("Start at login", "app.autostart")
+        opts.append("Export Report…", "win.export")
+        opts.append("Preferences", "app.preferences")
         menu.append_section(None, opts)
         q = Gio.Menu()
         q.append("Quit SysDash", "app.quit")
@@ -841,6 +896,9 @@ class SysDash(Gtk.ApplicationWindow):
         hb.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
                                    tooltip_text="Menu"))
         self.set_titlebar(hb)
+        export = Gio.SimpleAction.new("export", None)
+        export.connect("activate", lambda *_: self.export_report())
+        self.add_action(export)
         self._wifi = None
         self._tick = 0
         self._alerts = set()
@@ -892,6 +950,9 @@ class SysDash(Gtk.ApplicationWindow):
 
         # Charts
         self.chart_card = Card("📈 Last 60 seconds")
+
+        # Per-core CPU
+        self.cores = Card("🧠 CPU Cores")
         self.chart = Chart(self.hist)
         self.chart_card.append(self.chart)
         legend = Gtk.Box(spacing=16)
@@ -936,17 +997,21 @@ class SysDash(Gtk.ApplicationWindow):
         # Configuration
         self.config = Card("⚙️ Configuration")
 
-        cards = [self.dt_card, self.user_card, self.health, self.chart_card,
-                 self.proc_card, self.net, self.batt, self.drives, self.sound, self.config]
-        for c in (c for c in cards if c):
-            c.set_size_request(400, -1)
-            flow.append(c)
+        self.card_map = {"datetime": self.dt_card, "user": self.user_card,
+                         "health": self.health, "chart": self.chart_card,
+                         "cores": self.cores, "processes": self.proc_card,
+                         "network": self.net, "battery": self.batt,
+                         "drives": self.drives, "sound": self.sound, "config": self.config}
+        for c in self.card_map.values():
+            if c:
+                c.set_size_request(400, -1)
+                flow.append(c)
 
         self.fill_static()
         self.tick_clock()
         self.refresh()
         GLib.timeout_add(1000, self.tick_clock)
-        GLib.timeout_add(REFRESH_MS, self.refresh)
+        self.apply_settings()
 
     # static info
     def fill_static(self):
@@ -1006,6 +1071,7 @@ class SysDash(Gtk.ApplicationWindow):
         if bat:
             self.health.set("Battery", bat)
         self.health.set("Status", self.status(cpu, mp, dp, t))
+        self.refresh_cores_io()
 
         self.hist["cpu"].append(cpu)
         self.hist["ram"].append(mp)
@@ -1023,6 +1089,125 @@ class SysDash(Gtk.ApplicationWindow):
         self.check_alerts(t, dp)
         self._tick += 1
         return True
+
+    # ----- settings -----
+    def apply_settings(self):
+        """(Re)apply refresh rate, chart span and card visibility from settings."""
+        st = self.app.settings
+        if self._refresh_id:
+            GLib.source_remove(self._refresh_id)
+        self._refresh_id = GLib.timeout_add(int(st["refresh_s"] * 1000), self.refresh)
+        span = HISTORY * st["refresh_s"]
+        self.chart_card.title_label.set_text(
+            "📈 Last " + (f"{span} seconds" if span < 120 else f"{span / 60:g} minutes"))
+        for key, card in self.card_map.items():
+            if card and card.get_parent():
+                card.get_parent().set_visible(st.get(f"card_{key}", True))
+
+    # ----- per-core CPU and disk I/O -----
+    def refresh_cores_io(self):
+        cur = core_times()
+        mhz = core_mhz()
+        if len(cur) != len(self._prev_cores):   # CPU hot-plug: rebuild
+            self._prev_cores = cur
+            self.cores.reset()
+            return
+        busiest = (None, -1)
+        for i, ((idle, total), (pidle, ptotal)) in enumerate(zip(cur, self._prev_cores)):
+            dt = total - ptotal
+            pct = 100 * (1 - (idle - pidle) / dt) if dt else 0
+            clock = f" · {mhz[i] / 1000:.2f} GHz" if i < len(mhz) else ""
+            self.cores.set(f"Core {i}", f"{pct:.0f}%{clock}", pct)
+            if pct > busiest[1]:
+                busiest = (i, pct)
+        self._prev_cores = cur
+        if busiest[0] is not None:
+            self.cores.set("Busiest", f"Core {busiest[0]} ({busiest[1]:.0f}%)")
+        now = time.monotonic()
+        rd, wr = disk_io()
+        prd, pwr = self._prev_io
+        el = max(now - self._io_time, 0.1)
+        self._prev_io, self._io_time = (rd, wr), now
+        self.health.set("Disk activity", f"Read {rate(max(rd - prd, 0) / el)} · "
+                                         f"Write {rate(max(wr - pwr, 0) / el)}")
+
+    # ----- export report -----
+    def build_report(self):
+        now = datetime.now().astimezone()
+        out = [f"# SysDash report — {socket.gethostname()}",
+               f"_Generated {now.strftime('%Y-%m-%d %H:%M:%S %Z')} by SysDash._",
+               "",
+               "> Contains your username, local IP and Wi-Fi name. Review before sharing.",
+               ""]
+        esc = lambda t: str(t).replace("|", "\\|").replace("\n", "<br>")
+
+        def table(rows):
+            if rows:
+                out.extend(["| Item | Value |", "|---|---|"])
+                out.extend(f"| {esc(k)} | {esc(v)} |" for k, v in rows)
+            out.append("")
+
+        for key, card in self.card_map.items():
+            if not card:
+                continue
+            out.append(f"## {card.title_label.get_text()}")
+            if key == "chart":
+                rows = []
+                for name, k, unit in (("CPU", "cpu", "%"), ("RAM", "ram", "%"),
+                                      ("CPU temp", "temp", " °C")):
+                    vals = [v for v in self.hist[k] if v is not None]
+                    if vals:
+                        rows.append((name, f"avg {sum(vals) / len(vals):.0f}{unit}, "
+                                           f"max {max(vals):.0f}{unit}"))
+                table(rows)
+                continue
+            if key == "processes":
+                procs = [r["proc"] for r in self.proc_rows if r["proc"]]
+                sort = "CPU" if self.sort_dd.get_selected() == 0 else "memory"
+                out.append(f"Top {len(procs)} by {sort}:")
+                out.append("")
+                out.extend(["| Name | PID | CPU | RAM |", "|---|---|---|---|"])
+                out.extend(f"| {esc(n)} | {pid} | {c:.1f}% | {human(rss)} |"
+                           for pid, n, c, rss, _uid in procs)
+                out.append("")
+                continue
+            rows = card.items()
+            if key == "datetime":
+                rows = [("Time", self.clock.get_text()), ("Date", self.date.get_text())] + rows
+            if key == "sound":
+                for label, ctl in (("Output device", self.spk), ("Input device", self.mic)):
+                    i = ctl.dd.get_selected()
+                    if i < len(ctl.names):
+                        rows.append((label, ctl.names[i]))
+            table(rows)
+            if card.note_text():
+                out.extend([f"_{esc(card.note_text())}_", ""])
+        return "\n".join(out)
+
+    def export_report(self):
+        dlg = Gtk.FileDialog(title="Export SysDash Report", modal=True,
+                             initial_name=datetime.now().strftime("sysdash-report-%Y%m%d-%H%M.md"))
+        docs = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOCUMENTS)
+        if docs and os.path.isdir(docs):
+            dlg.set_initial_folder(Gio.File.new_for_path(docs))
+        filt = Gtk.FileFilter(name="Markdown")
+        filt.add_pattern("*.md")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(filt)
+        dlg.set_filters(filters)
+        dlg.save(self, None, self.on_export_chosen)
+
+    def on_export_chosen(self, dlg, result):
+        try:
+            f = dlg.save_finish(result)
+        except GLib.Error:
+            return                                  # cancelled
+        try:
+            f.replace_contents(self.build_report().encode(), None, False,
+                               Gio.FileCreateFlags.REPLACE_DESTINATION, None)
+            notify("Report saved", f.get_parse_name(), "normal")
+        except GLib.Error as e:
+            Gtk.AlertDialog(message="Could not save the report", detail=e.message).show(self)
 
     # ----- window / background -----
     def on_close(self, _win):
@@ -1198,26 +1383,34 @@ class SysDash(Gtk.ApplicationWindow):
             elif off and key in self._alerts:
                 self._alerts.discard(key)
 
-        if temp is not None:
-            edge("temp", temp > TEMP_ALERT[0], temp < TEMP_ALERT[1],
+        st = self.app.settings
+        for key in ("temp", "disk", "batt"):
+            if not st[f"alert_{key}_on"]:
+                self._alerts.discard(key)          # re-arm when switched back on
+        if temp is not None and st["alert_temp_on"]:
+            lim = st["alert_temp"]
+            edge("temp", temp > lim, temp < lim - 5,
                  "CPU is hot", f"CPU temperature is {temp:.0f} °C.")
-        edge("disk", disk > DISK_ALERT[0], disk < DISK_ALERT[1],
-             "Disk almost full", f"Root disk is {disk:.0f}% full.")
+        if st["alert_disk_on"]:
+            lim = st["alert_disk"]
+            edge("disk", disk > lim, disk < lim - 2,
+                 "Disk almost full", f"Root disk is {disk:.0f}% full.")
         b = battery_raw()
-        if b:
+        if b and st["alert_batt_on"]:
             pct, status = b
-            low = status == "Discharging" and pct < BATT_ALERT[0]
-            edge("batt", low, status != "Discharging" or pct > BATT_ALERT[1],
+            lim = st["alert_batt"]
+            low = status == "Discharging" and pct < lim
+            edge("batt", low, status != "Discharging" or pct > lim + 5,
                  "Battery low", f"Battery at {pct}%. Plug in the charger.")
 
 
-    @staticmethod
-    def status(cpu, mem, disk, temp):
+    def status(self, cpu, mem, disk, temp):
+        st = self.app.settings
         issues = []
         if cpu > 90: issues.append("high CPU")
         if mem > 90: issues.append("low memory")
-        if disk > 90: issues.append("disk almost full")
-        if temp is not None and temp > 85: issues.append("hot CPU")
+        if disk > st["alert_disk"]: issues.append("disk almost full")
+        if temp is not None and temp > st["alert_temp"]: issues.append("hot CPU")
         return "✅ Healthy" if not issues else "⚠️ " + ", ".join(issues)
 
     # sound
@@ -1226,6 +1419,119 @@ class SysDash(Gtk.ApplicationWindow):
         self.sound.set("Speaker", self.spk.update(sinks))
         self.sound.set("Microphone", self.mic.update(sources))
         self.sound.note(needs("pipewire") if SNAP and not sinks and not sources else None)
+
+class Preferences:
+    """Preferences dialog (libadwaita). Changes apply and save immediately."""
+
+    def __init__(self, app):
+        self.app = app
+        st = app.settings
+        page = Adw.PreferencesPage(title="Preferences", icon_name="preferences-system-symbolic")
+
+        gen = Adw.PreferencesGroup(title="General")
+        self.refresh = Adw.ComboRow(title="Refresh every",
+                                    subtitle="Charts cover 30 readings",
+                                    model=Gtk.StringList.new(["1 second", "2 seconds",
+                                                              "5 seconds", "10 seconds"]))
+        self.rates = [1, 2, 5, 10]
+        self.refresh.set_selected(self.rates.index(st["refresh_s"])
+                                  if st["refresh_s"] in self.rates else 1)
+        self.refresh.connect("notify::selected", self.on_refresh)
+        gen.add(self.refresh)
+        gen.add(self.action_switch("Keep running when closed",
+                                   "Alerts keep working in the background", "background"))
+        gen.add(self.action_switch("Start at login", "Starts hidden, in the tray", "autostart"))
+        page.add(gen)
+
+        al = Adw.PreferencesGroup(title="Alerts",
+                                  description="Desktop notifications. Each fires once, "
+                                              "then again after the value recovers.")
+        for key, title, lo, hi, unit, sub in (
+                ("temp", "CPU temperature above", 50, 100, "°C", "Re-arms 5 °C lower"),
+                ("disk", "Root disk fuller than", 50, 99, "%", "Re-arms 2% lower"),
+                ("batt", "Battery below", 5, 50, "%", "While discharging; re-arms 5% higher")):
+            row = Adw.SpinRow.new_with_range(lo, hi, 1)
+            row.set_title(f"{title} ({unit})")
+            row.set_subtitle(sub)
+            row.set_value(st[f"alert_{key}"])
+            row.connect("notify::value", self.on_value, f"alert_{key}")
+            sw = Gtk.Switch(active=st[f"alert_{key}_on"], valign=Gtk.Align.CENTER,
+                            tooltip_text="Alert on/off")
+            sw.connect("notify::active", self.on_switch, f"alert_{key}_on", row)
+            row.add_prefix(sw)
+            al.add(row)
+        page.add(al)
+
+        cg = Adw.PreferencesGroup(title="Cards", description="Choose what the window shows")
+        for key, title in CARDS.items():
+            r = Adw.SwitchRow(title=title, active=st.get(f"card_{key}", True),
+                              use_markup=False)
+            r.connect("notify::active", self.on_card, f"card_{key}")
+            cg.add(r)
+        page.add(cg)
+
+        reset = Adw.PreferencesGroup()
+        btn = Gtk.Button(label="Reset to Defaults", halign=Gtk.Align.CENTER)
+        btn.add_css_class("destructive-action")
+        btn.connect("clicked", self.on_reset)
+        reset.add(btn)
+        page.add(reset)
+
+        if hasattr(Adw, "PreferencesDialog"):          # libadwaita ≥ 1.5
+            self.dlg = Adw.PreferencesDialog()
+            self.dlg.add(page)
+        else:
+            self.dlg = Adw.PreferencesWindow(modal=True)
+            self.dlg.add(page)
+
+    def present(self, parent):
+        if isinstance(self.dlg, Adw.PreferencesWindow):
+            self.dlg.set_transient_for(parent)
+            self.dlg.present()
+        else:
+            self.dlg.present(parent)
+
+    def action_switch(self, title, subtitle, action_name):
+        action = self.app.lookup_action(action_name)
+        r = Adw.SwitchRow(title=title, subtitle=subtitle,
+                          active=action.get_state().get_boolean())
+
+        def changed(row, _p):
+            if row.get_active() != action.get_state().get_boolean():
+                action.change_state(GLib.Variant("b", row.get_active()))
+                row.set_active(action.get_state().get_boolean())   # reflect failures
+        r.connect("notify::active", changed)
+        return r
+
+    def save(self):
+        save_settings(self.app.settings)
+        if self.app.win:
+            self.app.win.apply_settings()
+
+    def on_refresh(self, row, _p):
+        self.app.settings["refresh_s"] = self.rates[row.get_selected()]
+        self.save()
+
+    def on_value(self, row, _p, key):
+        self.app.settings[key] = int(row.get_value())
+        self.save()
+
+    def on_switch(self, sw, _p, key, row):
+        self.app.settings[key] = sw.get_active()
+        self.save()
+
+    def on_card(self, row, _p, key):
+        self.app.settings[key] = row.get_active()
+        self.save()
+
+    def on_reset(self, _btn):
+        keep = {"background": self.app.settings["background"]}
+        self.app.settings.clear()
+        self.app.settings.update({**DEFAULTS, **keep})
+        self.save()
+        self.dlg.close()
+        GLib.idle_add(self.app.activate_action, "preferences", None)   # reopen with defaults
+
 
 class App(Gtk.Application):
     def __init__(self, start_hidden=False):
@@ -1237,6 +1543,7 @@ class App(Gtk.Application):
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
+        Adw.init()
         prov = Gtk.CssProvider()
         prov.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_display(
@@ -1267,7 +1574,10 @@ class App(Gtk.Application):
         add("quit", lambda *_: self.quit())
         add("background", self.on_background, self.settings.get("background", True))
         add("autostart", self.on_autostart, os.path.exists(AUTOSTART_FILE))
+        add("preferences", lambda *_: self.show_preferences())
         self.set_accels_for_action("app.quit", ["<Control>q"])
+        self.set_accels_for_action("app.preferences", ["<Control>comma"])
+        self.set_accels_for_action("win.export", ["<Control>e"])
         try:
             self.tray = Tray(self)
         except Exception as e:                # tray is optional
@@ -1285,6 +1595,10 @@ class App(Gtk.Application):
         if not self.win:
             self.win = SysDash(self)
         self.win.present()
+
+    def show_preferences(self):
+        self.show_window()
+        Preferences(self).present(self.win)
 
     def toggle_window(self):
         if self.win and self.win.get_visible() and self.win.is_active():
