@@ -9,6 +9,13 @@ icon: icons/io.github.mahmudsiddekyswapnil.SysDash.svg
 website: https://github.com/MahmudSiddekySwapnil/sysdash
 source-code: https://github.com/MahmudSiddekySwapnil/sysdash
 issues: https://github.com/MahmudSiddekySwapnil/sysdash/issues
+contact: https://github.com/MahmudSiddekySwapnil/sysdash/issues
+
+slots:
+  sysdash-dbus:                # lets the app own its own D-Bus name (single instance, tray "Show")
+    interface: dbus
+    bus: session
+    name: io.github.mahmudsiddekyswapnil.SysDash
 
 apps:
   sysdash:
@@ -17,6 +24,7 @@ apps:
     common-id: io.github.mahmudsiddekyswapnil.SysDash
     desktop: usr/share/applications/io.github.mahmudsiddekyswapnil.SysDash.desktop
     autostart: sysdash.desktop   # the app writes $SNAP_USER_DATA/.config/autostart/sysdash.desktop
+    slots: [sysdash-dbus]
     plugs:
       - network                  # auto-connected: local IP
       - unity7                   # auto-connected: tray icon + notifications

@@ -1,4 +1,10 @@
 #!/bin/sh
-# Launch SysDash with the Python and PyGObject bundled in the snap
-export PYTHONPATH="$SNAP/usr/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
-exec "$SNAP/usr/bin/python3" "$SNAP/sysdash.py" "$@"
+# Launch SysDash with the Python and PyGObject from the GNOME runtime snap.
+# The gnome extension leaves python3 out of the snap because the runtime
+# (mounted at $SNAP/gnome-platform) already ships it, as python3.12 only.
+for py in "$SNAP/usr/bin/python3" "$SNAP/gnome-platform/usr/bin/python3" \
+          "$SNAP/gnome-platform/usr/bin/python3.12"; do
+    [ -x "$py" ] && exec "$py" "$SNAP/sysdash.py" "$@"
+done
+echo "sysdash: no Python 3 found in the snap" >&2
+exit 1

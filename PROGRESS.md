@@ -14,9 +14,9 @@ A GTK4 + libadwaita Python desktop app (`sysdash.py`, one file, no pip packages)
 
 ## Where we stopped: publishing to the Snap Store, guided step by step
 Full guide: `PUBLISHING.md`. Steps:
-1. ⏳ **Install tools (in progress):** `snapcraft` (classic), `lxd`, `lxd init --auto`, add the user to the `lxd` group, log out and back in. Check with `snapcraft --version && lxc list`. **The user had not yet reported the result.**
-2. ☐ Snapcraft account, then `snapcraft login` and `snapcraft register sysdash`
-3. ☐ `snapcraft pack`, install with `--dangerous`, connect the permissions, go through the test checklist in PUBLISHING.md, fix issues
+1. ✅ **Install tools (done 2026-12-22):** snapcraft 9.3.0, LXD 6.10.3, user in the `lxd` group (needed a reboot). Docker is also installed and can block LXD container internet during builds.
+2. ✅ **Store account (done 2026-12-22):** logged in, name `sysdash` registered.
+3. ✅ **Build and test (done 2026-12-22):** the snap (rev x4) passed the whole checklist with permissions connected; start at login not yet tested. Fixes: the launcher uses the runtime's python3.12, a `dbus` session slot for the app ID (store may review it by hand; unverified), and the `contact` field. Docker blocks LXD IPv4, so re-run the two `iptables -I DOCKER-USER … lxdbr0` rules before every build after a reboot.
 4. ☐ Install `gh`, log in, amend the commit email, create the public `sysdash` repo and push
 5. ☐ `snapcraft upload --release=edge`, test, then `release … stable`
 6. ☐ Store listing: screenshots and a category
@@ -32,6 +32,6 @@ Full guide: `PUBLISHING.md`. Steps:
 
 ## How to resume
 Open Claude Code in `~/Desktop/ai-project` and say:
-> Read PROGRESS.md and continue the snap publishing from step 1.
+> Read PROGRESS.md and continue the snap publishing from step 4.
 
 Then paste the output of `snapcraft --version && lxc list`.
