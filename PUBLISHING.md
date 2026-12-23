@@ -2,7 +2,7 @@
 
 Ubuntu's **App Center** lists snaps from the **Snap Store** (snapcraft.io). This guide takes SysDash from this folder to a public listing.
 
-Status (2026-12-23): 1.5 was built and uploaded as revision 1, but its sound controls and Wi-Fi name don't work, so **don't release revision 1 to stable**. 1.5.1 fixes both in the source and **has not been built, tested or uploaded yet**.
+Status (2026-12-23): 1.5 was built and uploaded as revision 1, but its sound controls and Wi-Fi name don't work, so **don't release revision 1 to stable**. 1.5.1 fixes both in the source and **was built on 2026-12-23 but has not been tested as a snap or uploaded yet**.
 
 ## Files
 | File | Purpose |
@@ -35,6 +35,7 @@ sudo snap connect sysdash:system-observe
 sudo snap connect sysdash:hardware-observe
 sudo snap connect sysdash:mount-observe
 sudo snap connect sysdash:network-observe
+sudo snap connect sysdash:network-manager-observe   # first check `snap connections sysdash`: it may connect by itself
 sudo snap connect sysdash:process-control
 sudo snap connect sysdash:pipewire
 snap run sysdash

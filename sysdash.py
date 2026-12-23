@@ -516,6 +516,8 @@ def load_settings():
             saved = json.load(f)
     except (OSError, ValueError):
         saved = {}
+    if not isinstance(saved, dict):        # valid JSON, but not a settings object
+        saved = {}
     return {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
 
 
@@ -944,7 +946,7 @@ class SysDash(Gtk.ApplicationWindow):
         export.connect("activate", lambda *_: self.export_report())
         self.add_action(export)
         self._wifi = None
-        self._tick = 0
+        self._wifi_time = None                # None = look up on the next refresh
         self._alerts = set()
         self.hist = {k: deque(maxlen=HISTORY) for k in ("cpu", "ram", "temp")}
 
@@ -1056,6 +1058,7 @@ class SysDash(Gtk.ApplicationWindow):
         self.refresh()
         GLib.timeout_add(1000, self.tick_clock)
         self.apply_settings()
+        self.connect("map", lambda *_: self.refresh_display())
 
     # static info
     def fill_static(self):
@@ -1125,14 +1128,17 @@ class SysDash(Gtk.ApplicationWindow):
         # While hidden in the background only the cheap readings above run
         # (they feed alerts and the chart); everything below is display-only.
         if self.get_visible():
-            self.sample_procs()
-            self.refresh_net()
-            self.refresh_sound()
-            self.refresh_battery()
-            self.refresh_drives()
+            self.refresh_display()
         self.check_alerts(t, dp)
-        self._tick += 1
         return True
+
+    def refresh_display(self):
+        """Readings only needed on screen; also run as soon as the window is shown."""
+        self.sample_procs()
+        self.refresh_net()
+        self.refresh_sound()
+        self.refresh_battery()
+        self.refresh_drives()
 
     # ----- settings -----
     def apply_settings(self):
@@ -1392,7 +1398,7 @@ class SysDash(Gtk.ApplicationWindow):
             self._iface = iface
             self._prev_net = iface_bytes(iface) if iface else (0, 0)
             self._wifi = None
-            self._tick = 0
+            self._wifi_time = None
         if not iface:
             self.net.set("Status", "Offline")
             return
@@ -1400,8 +1406,10 @@ class SysDash(Gtk.ApplicationWindow):
         prx, ptx = self._prev_net
         self._prev_net = (rx, tx)
         wireless = os.path.isdir(f"/sys/class/net/{iface}/wireless")
-        if wireless and self._tick % 5 == 0:     # Wi-Fi lookup every 10 s
+        # Wi-Fi lookup about every 10 s (9.5 allows for timer jitter)
+        if wireless and (self._wifi_time is None or now - self._wifi_time >= 9.5):
             self._wifi = wifi_info(iface)
+            self._wifi_time = now
         self.net.set("Status", "Online")
         self.net.set("Interface", f"{iface} ({'Wi-Fi' if wireless else 'Ethernet'})")
         if wireless:
