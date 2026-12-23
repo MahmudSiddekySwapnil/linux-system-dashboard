@@ -2,6 +2,11 @@
 # Launch SysDash with the Python and PyGObject from the GNOME runtime snap.
 # The gnome extension leaves python3 out of the snap because the runtime
 # (mounted at $SNAP/gnome-platform) already ships it, as python3.12 only.
+# Sound: wpctl looks for its modules in the host's /usr/lib and for the PipeWire
+# socket in the snap's private runtime dir; point it at the real locations.
+export WIREPLUMBER_MODULE_DIR="$SNAP/usr/lib/${SNAP_LAUNCHER_ARCH_TRIPLET:-x86_64-linux-gnu}/wireplumber-0.4"
+[ -n "$XDG_RUNTIME_DIR" ] && export PIPEWIRE_RUNTIME_DIR="${XDG_RUNTIME_DIR%/snap.*}"
+
 for py in "$SNAP/usr/bin/python3" "$SNAP/gnome-platform/usr/bin/python3" \
           "$SNAP/gnome-platform/usr/bin/python3.12"; do
     [ -x "$py" ] && exec "$py" "$SNAP/sysdash.py" "$@"

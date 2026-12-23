@@ -73,6 +73,16 @@ def needs(plug, what="Not available"):
     return f"Needs permission — run: snap connect {SNAP_NAME}:{plug}" if SNAP else what
 
 
+def plug_connected(plug):
+    """True/False for a snap permission, or None if it can't be determined."""
+    try:
+        rc = subprocess.run(["snapctl", "is-connected", plug],
+                            capture_output=True, timeout=2).returncode
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {0: True, 1: False}.get(rc)
+
+
 def read(path, default=""):
     try:
         with open(path) as f:
@@ -328,8 +338,24 @@ def _nm_get(bus, path, iface, prop):
     return r.unpack()[0]
 
 
+def wifi_signal(iface):
+    """Signal % from /proc/net/wireless, or None. Maps -90..-20 dBm to 30..100 %,
+    the scale NetworkManager uses, so snap and non-snap show similar numbers."""
+    for line in read("/proc/net/wireless").splitlines()[2:]:
+        name, _, data = line.partition(":")
+        f = data.split()
+        if name.strip() == iface and len(f) > 2:
+            try:
+                dbm = float(f[2])
+            except ValueError:
+                return None
+            return round(120 + max(-90, min(-20, dbm))) if dbm < 0 else None
+    return None
+
+
 def wifi_info(iface):
     """(ssid, signal %) for a Wi-Fi interface via NetworkManager D-Bus.
+    signal is a string, or None if unknown.
     Returns None if not connected, or the string "denied" if access is blocked."""
     try:
         bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
@@ -338,6 +364,24 @@ def wifi_info(iface):
                             "org.freedesktop.NetworkManager", "GetDeviceByIpIface",
                             GLib.Variant("(s)", (iface,)), None,
                             Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+        if SNAP:
+            # network-manager-observe blocks AccessPoint objects but allows the
+            # active connection and its saved settings, which hold the SSID
+            act = _nm_get(bus, dev, "org.freedesktop.NetworkManager.Device",
+                          "ActiveConnection")
+            if act == "/":
+                return None
+            con = _nm_get(bus, act, "org.freedesktop.NetworkManager.Connection.Active",
+                          "Connection")
+            cfg = bus.call_sync("org.freedesktop.NetworkManager", con,
+                                "org.freedesktop.NetworkManager.Settings.Connection",
+                                "GetSettings", None, None,
+                                Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+            ssid = bytes(cfg.get("802-11-wireless", {}).get("ssid", []))
+            if not ssid:
+                return None
+            sig = wifi_signal(iface)
+            return ssid.decode("utf-8", "replace"), None if sig is None else str(sig)
         ap = _nm_get(bus, dev, "org.freedesktop.NetworkManager.Device.Wireless",
                      "ActiveAccessPoint")
         if ap == "/":
@@ -1366,7 +1410,7 @@ class SysDash(Gtk.ApplicationWindow):
             elif self._wifi:
                 ssid, sig = self._wifi
                 self.net.set("Wi-Fi", ssid)
-                self.net.set("Signal", f"{sig}%", int(sig) if sig.isdigit() else 0)
+                self.net.set("Signal", f"{sig}%" if sig else "—", int(sig) if sig else 0)
             else:
                 self.net.set("Wi-Fi", "—")
         self.net.set("Local IP", iface_ip(iface))
@@ -1418,7 +1462,12 @@ class SysDash(Gtk.ApplicationWindow):
         sinks, sources = audio_nodes()
         self.sound.set("Speaker", self.spk.update(sinks))
         self.sound.set("Microphone", self.mic.update(sources))
-        self.sound.note(needs("pipewire") if SNAP and not sinks and not sources else None)
+        note = None
+        if SNAP and not sinks and not sources:
+            # Only blame the permission when it really is disconnected
+            note = (needs("pipewire") if plug_connected("pipewire") is False
+                    else "Could not read sound devices from PipeWire.")
+        self.sound.note(note)
 
 class Preferences:
     """Preferences dialog (libadwaita). Changes apply and save immediately."""

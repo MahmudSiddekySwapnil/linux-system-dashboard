@@ -1,6 +1,6 @@
 name: sysdash
 base: core24
-version: '1.5'
+version: '1.5.1'
 adopt-info: sysdash          # summary, description, title from the AppStream file
 grade: stable
 confinement: strict

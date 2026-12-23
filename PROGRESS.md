@@ -1,30 +1,30 @@
 # SysDash: progress and resume notes
 
-_Last updated: 2026-12-22. Hand this file to Claude at the start of a new session._
+_Last updated: 2026-12-23. Hand this file to Claude at the start of a new session._
 
 ## What SysDash is
-A GTK4 + libadwaita Python desktop app (`sysdash.py`, one file, no pip packages) showing system health, charts, per-core CPU, top processes, network, battery, drives, sound controls, configuration, date/time and user. It has a tray icon, Preferences, report export, keeps running when closed, can start at login, and sends alerts. The current version is **1.5**. See `README.md` for features and the version log.
+A GTK4 + libadwaita Python desktop app (`sysdash.py`, one file, no pip packages) showing system health, charts, per-core CPU, top processes, network, battery, drives, sound controls, configuration, date/time and user. It has a tray icon, Preferences, report export, keeps running when closed, can start at login, and sends alerts. The current version is **1.5.1** (source only, not built yet). See `README.md` for features and the version log.
 
 ## Current state
-- **Local app:** installed in the app menu as `io.github.mahmudsiddekyswapnil.SysDash`, working and tested (full test passed).
-- **Snap packaging:** written (`snap/snapcraft.yaml`, `snap/local/`, `data/*.metainfo.xml`). The YAML parses and the AppStream file validates. **Not built or tested yet.**
-- **Git:** the user committed up to v1.4 themselves (latest `e3070e7 update ui`). **v1.5 changes (Preferences, CPU Cores, Export Report) are not committed.** Their commits use their Gmail address, so all commits need the author rewritten to the noreply email before pushing.
-- **GitHub:** not pushed. `gh` is not installed on this machine (an earlier install attempt didn't take).
-- **Commit email:** the user chose to use their **private GitHub noreply email** instead of Gmail. Amend the author before pushing (needs the user ID from `gh api user`).
+- **Local app:** installed with `install.sh` on 2026-12-23. The snap version was removed from this machine.
+- **Snap packaging:** 1.5 was built and uploaded (revision 1), but **sound and the Wi-Fi name/signal do not work in it. Do not release revision 1 to stable.** 1.5.1 fixes both in the source. The sound paths were tested in the 1.5 sandbox; the Wi-Fi fix follows snapd 2.78's rules but is **not tested in a sandbox yet**.
+- **Git:** v1.5 is committed (`0a9ee04`). The 1.5.1 changes and `STORE-REQUEST.md` are **not committed**.
+- **GitHub:** pushed up to `0a9ee04` (see step 4).
+- **Commit email:** this repo uses the private GitHub noreply email. Older commits keep the Gmail address (user's choice).
 
 ## Where we stopped: publishing to the Snap Store, guided step by step
 Full guide: `PUBLISHING.md`. Steps:
 1. ✅ **Install tools (done 2026-12-22):** snapcraft 9.3.0, LXD 6.10.3, user in the `lxd` group (needed a reboot). Docker is also installed and can block LXD container internet during builds.
 2. ✅ **Store account (done 2026-12-22):** logged in, name `sysdash` registered.
-3. ✅ **Build and test (done 2026-12-22):** the snap (rev x4) passed the whole checklist with permissions connected; start at login not yet tested. Fixes: the launcher uses the runtime's python3.12, a `dbus` session slot for the app ID (store may review it by hand; unverified), and the `contact` field. Docker blocks LXD IPv4, so re-run the two `iptables -I DOCKER-USER … lxdbr0` rules before every build after a reboot.
-4. ☐ Install `gh`, log in, amend the commit email, create the public `sysdash` repo and push
-5. ☐ `snapcraft upload --release=edge`, test, then `release … stable`
+3. ⏳ **Build and test:** 1.5 was built on 2026-12-22 and recorded as passing, but sound and Wi-Fi were found broken on 2026-12-23. **Next: build 1.5.1 and re-run the checklist**, especially sound, Wi-Fi and start at login. Docker blocks LXD IPv4, so re-run the two `iptables -I DOCKER-USER … lxdbr0` rules before every build after a reboot. Notes from 1.5: the launcher uses the runtime's python3.12, a `dbus` session slot covers the app ID, and the `contact` field was added.
+4. ✅ **GitHub (done 2026-12-22):** repo renamed linux-system-dashboard → `sysdash` (public), commit 0a9ee04 pushed. The repo uses the noreply email 110760561+MahmudSiddekySwapnil@users.noreply.github.com; old commits keep the Gmail (user chose to leave history).
+5. ⏳ **Upload (2026-12-22):** uploaded to edge, the store says "will need manual review: deny-connection constraint (interface attributes)" because of the `dbus` slot. Review request posted 2026-12-22 (STORE-REQUEST.md on forum.snapcraft.io, store-requests); waiting for the review. Fallback: drop the slot. Upload 1.5.1 once step 3 passes.
 6. ☐ Store listing: screenshots and a category
 
-## Known risks to check during the first snap build
-- Sound: whether `wpctl` inside the snap can change volume or the default device with the `pipewire` permission
-- Bundled `python3` and `python3-gi` from the stage packages working with the GNOME 46 runtime (GTK 4.14)
-- `network-manager-observe` auto-connect is unclear (the snapd source contradicts itself)
+## To check in the 1.5.1 snap build
+- Sound card: volume, mute and switching the default device
+- Wi-Fi name and signal (needs `network-manager-observe` and `network-observe` connected)
+- Whether `network-manager-observe` connects automatically (it was connected by hand on this machine)
 
 ## Open items for the user
 - Company IP check before publishing (the account uses a company email)
@@ -32,6 +32,4 @@ Full guide: `PUBLISHING.md`. Steps:
 
 ## How to resume
 Open Claude Code in `~/Desktop/ai-project` and say:
-> Read PROGRESS.md and continue the snap publishing from step 4.
-
-Then paste the output of `snapcraft --version && lxc list`.
+> Read PROGRESS.md and continue the snap publishing from step 3 (build and test 1.5.1).

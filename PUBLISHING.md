@@ -2,7 +2,7 @@
 
 Ubuntu's **App Center** lists snaps from the **Snap Store** (snapcraft.io). This guide takes SysDash from this folder to a public listing.
 
-Status: packaging files are written and checked (YAML parses, AppStream file validates). **The snap has not been built or tested yet**: that needs `snapcraft` + LXD, installed with sudo (step 1).
+Status (2026-12-23): 1.5 was built and uploaded as revision 1, but its sound controls and Wi-Fi name don't work, so **don't release revision 1 to stable**. 1.5.1 fixes both in the source and **has not been built, tested or uploaded yet**.
 
 ## Files
 | File | Purpose |
@@ -29,8 +29,8 @@ snapcraft register sysdash     # reserves the name; if taken, change `name:` in 
 ## 2. Build and test locally
 ```bash
 cd ~/Desktop/ai-project
-snapcraft pack                 # builds sysdash_1.5_amd64.snap in an LXD container (first build is slow)
-sudo snap install --dangerous ./sysdash_1.5_*.snap
+snapcraft pack                 # builds sysdash_1.5.1_amd64.snap in an LXD container (first build is slow)
+sudo snap install --dangerous ./sysdash_1.5.1_*.snap
 sudo snap connect sysdash:system-observe
 sudo snap connect sysdash:hardware-observe
 sudo snap connect sysdash:mount-observe
@@ -62,7 +62,7 @@ Paste any errors from `snap run sysdash` back into the chat to fix them.
 
 ## 3. Publish
 ```bash
-snapcraft upload --release=edge sysdash_1.5_*.snap    # testers: sudo snap install sysdash --edge
+snapcraft upload --release=edge sysdash_1.5.1_*.snap    # testers: sudo snap install sysdash --edge
 # when happy:
 snapcraft release sysdash <revision> stable
 ```

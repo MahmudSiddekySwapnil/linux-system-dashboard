@@ -62,6 +62,7 @@ Re-run `install.sh` if you move this folder.
 | 1.3 | 2026-12-21 | App icon (pulse line over bar chart) + symbolic tray icon; install/uninstall handle icons |
 | 1.4 | 2026-12-21 | Snap packaging (core24 + GNOME extension), AppStream metadata, publishing guide. App ID → `io.github.mahmudsiddekyswapnil.SysDash` (install.sh removes old entries). Wi-Fi via NetworkManager D-Bus and IP via socket (no `nmcli`/`ip`). Snap-aware: host disk/OS, permission hints, GTK notifications in snap |
 | 1.5 | 2026-12-22 | Preferences dialog (refresh rate, alert limits and on/off, card visibility, background/login, reset); CPU Cores card (per-core usage and clock); disk read/write speed; Export Report to Markdown (Ctrl+E). Background/login toggles moved from the ☰ menu to Preferences |
+| 1.5.1 | 2026-12-23 | **Snap fixes:** sound controls (`wpctl` module and socket paths), Wi-Fi name and signal (uses data the sandbox allows), and the Sound card only asks for permission when it is actually missing |
 
 ## License
 MIT — see [LICENSE](LICENSE).
